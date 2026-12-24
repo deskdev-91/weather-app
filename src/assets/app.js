@@ -5,7 +5,7 @@
    ===================================================================== */
 
 const STORE_KEY = 'weather.app.v1';
-const STORE_VER = 4;
+const STORE_VER = 5;
 const REFRESH_MS = 10 * 60 * 1000;
 
 const DEFAULT_CITIES = [
@@ -84,6 +84,7 @@ const state = {
   active: 0,
   unit: 'c',
   theme: 'auto',
+  source: 'auto',
   data: null,
   aqi: null,
   loading: false,
@@ -91,12 +92,23 @@ const state = {
   error: '',
 };
 
+/* 免注册数据源：全部无需密钥，可随时切换 */
+const SOURCES = [
+  { id: 'auto', name: '自动', tag: '推荐', sub: '国内城市先用中国天气网，失败或其他城市走 Open-Meteo' },
+  { id: 'cn', name: '中国天气网', tag: '国内', sub: '国内站点实况 + 15 天预报 + 生活指数，含天气指数与感冒提示' },
+  { id: 'open-meteo', name: 'Open-Meteo', tag: '全球', sub: '欧洲中期预报中心等开放模型，逐小时 + 逐日 + 空气质量' },
+  { id: 'metno', name: '挪威气象局', tag: '官方', sub: 'MET Norway 官方接口，国家级数值预报，逐小时 + 逐日' },
+];
+const SRC_NAME = { auto: '自动', cn: '中国天气网', 'open-meteo': 'Open-Meteo', metno: '挪威气象局' };
+
 /* ------------------------------------------------------------------ */
 /* 工具                                                                */
 /* ------------------------------------------------------------------ */
 const $ = (sel, root) => (root || document).querySelector(sel);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const rnd = (a, b) => a + Math.random() * (b - a);
+/* 取整但保留 null（不同数据源字段丰富程度不一样，缺就显示 —，不要变成 0） */
+const r0 = (v) => (v == null || isNaN(v) ? null : Math.round(v));
 
 function load() {
   try {
@@ -118,12 +130,14 @@ function load() {
     if (s.active >= 0 && s.active < state.cities.length) state.active = s.active;
     if (s.unit === 'f' || s.unit === 'c') state.unit = s.unit;
     if (typeof s.theme === 'string') state.theme = s.theme;
+    if (typeof s.source === 'string' && SOURCES.some(x => x.id === s.source)) state.source = s.source;
   } catch (e) { /* ignore */ }
 }
 function save() {
   try {
     localStorage.setItem(STORE_KEY, JSON.stringify({
-      v: STORE_VER, cities: state.cities, active: state.active, unit: state.unit, theme: state.theme,
+      v: STORE_VER, cities: state.cities, active: state.active, unit: state.unit,
+      theme: state.theme, source: state.source,
     }));
   } catch (e) { /* ignore */ }
 }
@@ -423,49 +437,258 @@ function normalizeCN(j) {
   };
 }
 
-async function fetchCN(code) {
+/* ---- 取数通道：桌面壳里走宿主代理（绕开 CORS、自带 UA），浏览器预览走 fetch ---- */
+function hostObj(name) {
   const wv = window.chrome && window.chrome.webview && window.chrome.webview.hostObjects;
-  let txt = '';
-  if (wv && wv.cnweather) {
-    txt = await wv.cnweather.Fetch(String(code));
-  } else {
-    throw new Error('当前外壳不支持本土数据（请在桌面版中打开）');
+  return wv ? wv[name] : null;
+}
+
+async function httpText(url) {
+  const net = hostObj('net');
+  if (net) {
+    let txt = '';
+    try { txt = await net.Get(String(url)); } catch (e) { throw new Error('取数失败：' + ((e && e.message) || '宿主异常')); }
+    const m = /^\s*\{\s*"__error"\s*:\s*"([^"]*)"/.exec(txt || '');
+    if (m) throw new Error(m[1] || '网络异常');
+    return txt;
   }
+  const r = await fetch(url);
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return await r.text();
+}
+async function httpJSON(url) {
+  const txt = await httpText(url);
+  try { return JSON.parse(txt); } catch (e) { throw new Error('返回格式异常'); }
+}
+
+async function fetchCN(code) {
+  if (!code) throw new Error('这个城市没有中国天气网编码');
+  const wv = hostObj('cnweather');
+  let txt = '';
+  if (wv) txt = await wv.Fetch(String(code));
+  else txt = await httpText('http://t.weather.itboy.net/api/weather/city/' + code);
   let j = null;
   try { j = JSON.parse(txt); } catch (e) { throw new Error('中国天气网返回格式异常'); }
   if (!j || String(j.status) !== '200' || !j.data) throw new Error((j && j.message) || '中国天气网返回异常');
-  return normalizeCN(j);
+  const out = normalizeCN(j);
+  out.src = 'cn';
+  return out;
 }
 
-async function fetchAll(city) {
-  if (city && city.code) {
-    try {
-      return await fetchCN(city.code);
-    } catch (e) {
-      // 中国天气网不可用时，自动回落到 Open-Meteo，不让整个界面变成报错
-      if (!city.lat || !city.lon) throw e;
-    }
-  }
+/* 主源：Open-Meteo（免密钥开放模型） */
+async function fetchOpenMeteo(city) {
+  if (city.lat == null || city.lon == null) throw new Error('这个城市缺少经纬度');
   const tu = state.unit === 'f' ? 'fahrenheit' : 'celsius';
   const p = new URLSearchParams({
     latitude: String(city.lat), longitude: String(city.lon),
     current: 'temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,cloud_cover,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m',
     hourly: 'temperature_2m,weather_code,precipitation_probability,precipitation,visibility,dew_point_2m,is_day',
     daily: 'weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_sum,precipitation_probability_max,wind_speed_10m_max',
-    timezone: 'auto', forecast_days: '7', wind_speed_unit: 'kmh', temperature_unit: tu,
+    timezone: 'auto', forecast_days: '10', wind_speed_unit: 'kmh', temperature_unit: tu,
   });
-  const url = 'https://api.open-meteo.com/v1/forecast?' + p.toString();
+  const w = await httpJSON('https://api.open-meteo.com/v1/forecast?' + p.toString());
+  const air = await fetchAir(city);
+  return { weather: w, air, src: 'open-meteo' };
+}
+
+/* 空气质量：统一用 Open-Meteo 的免密钥接口，谁做天气主源都能带上 */
+async function fetchAir(city) {
+  if (city.lat == null || city.lon == null) return null;
   const aq = new URLSearchParams({
     latitude: String(city.lat), longitude: String(city.lon),
     current: 'european_aqi,us_aqi,pm2_5,pm10', timezone: 'auto',
   });
-  const aqUrl = 'https://air-quality-api.open-meteo.com/v1/air-quality?' + aq.toString();
+  try { return await httpJSON('https://air-quality-api.open-meteo.com/v1/air-quality?' + aq.toString()); } catch (e) { return null; }
+}
 
-  const [w, a] = await Promise.all([
-    fetch(url).then(r => { if (!r.ok) throw new Error('天气接口 ' + r.status); return r.json(); }),
-    fetch(aqUrl).then(r => r.json()).catch(() => null),
-  ]);
-  return { weather: w, air: a };
+/* 备选主源：挪威气象局 MET Norway（官方接口，免注册） */
+const METNO_SYM = {
+  clearsky: 0, fair: 1, partlycloudy: 2, cloudy: 3, fog: 45,
+  lightrain: 61, rain: 63, heavyrain: 65,
+  lightrainshowers: 80, rainshowers: 81, heavyrainshowers: 82,
+  lightsleet: 66, sleet: 66, heavysleet: 67,
+  lightsnow: 71, snow: 73, heavysnow: 75,
+  lightsnowshowers: 85, snowshowers: 86, heavysnowshowers: 86,
+  lightrainandthunder: 95, rainandthunder: 95, heavyrainandthunder: 95,
+  sleetandthunder: 96, snowandthunder: 95, rainshowersandthunder: 95,
+  heavyrainshowersandthunder: 95, snowshowersandthunder: 95,
+  partlycloudyandthunder: 95, cloudyandthunder: 95, fairandthunder: 95,
+};
+function mnCode(sym) {
+  const k = String(sym || '').replace(/_(day|night|polartwilight)$/, '');
+  return METNO_SYM[k] == null ? 3 : METNO_SYM[k];
+}
+function tzOffset(lon) { return Math.round((Number(lon) || 0) / 15); }
+function localISO(d, off) {
+  const t = new Date(d.getTime() + off * 3600e3);
+  return t.getUTCFullYear() + '-' + pad2(t.getUTCMonth() + 1) + '-' + pad2(t.getUTCDate()) +
+    'T' + pad2(t.getUTCHours()) + ':' + pad2(t.getUTCMinutes());
+}
+/* 日出日落（NOAA 简化算法，误差 ±2 分钟） */
+function sunTimes(ymd, lat, lon, off) {
+  const y = Number(ymd.slice(0, 4)), m = Number(ymd.slice(5, 7)), d = Number(ymd.slice(8, 10));
+  const N = Math.floor((Date.UTC(y, m - 1, d) - Date.UTC(y, 0, 0)) / 864e5);
+  const rad = Math.PI / 180;
+  const decl = -23.44 * rad * Math.cos(2 * Math.PI * (N + 10) / 365);
+  const B = 2 * Math.PI * (N - 81) / 365;
+  const eot = (9.87 * Math.sin(2 * B) - 7.53 * Math.cos(B) - 1.5 * Math.sin(B)) / 60;
+  const latR = lat * rad;
+  const cosH = (Math.cos(90.833 * rad) - Math.sin(latR) * Math.sin(decl)) / (Math.cos(latR) * Math.cos(decl));
+  if (!(cosH > -1 && cosH < 1)) return { rise: null, set: null };
+  const H = Math.acos(cosH) / rad;
+  const noon = 12 - lon / 15 - eot + off;
+  const fmt = (h) => {
+    let v = ((h % 24) + 24) % 24;
+    let hh = Math.floor(v);
+    let mm = Math.round((v - hh) * 60);
+    if (mm === 60) { hh = (hh + 1) % 24; mm = 0; }
+    return pad2(hh) + ':' + pad2(mm);
+  };
+  return { rise: fmt(noon - H / 15), set: fmt(noon + H / 15) };
+}
+
+async function fetchMetNo(city) {
+  if (city.lat == null || city.lon == null) throw new Error('这个城市缺少经纬度');
+  const url = 'https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=' +
+    Number(city.lat).toFixed(4) + '&lon=' + Number(city.lon).toFixed(4);
+  const j = await httpJSON(url);
+  const ts = (j && j.properties && j.properties.timeseries) || [];
+  if (!ts.length) throw new Error('挪威气象局没有返回数据');
+
+  const off = tzOffset(city.lon);
+  const toU = state.unit === 'f' ? (v) => (v == null ? null : v * 9 / 5 + 32) : (v) => v;
+
+  const hourly = {
+    time: [], temperature_2m: [], weather_code: [], precipitation_probability: [],
+    precipitation: [], visibility: [], dew_point_2m: [], is_day: [],
+  };
+  const dailyMap = new Map();
+
+  ts.forEach((e) => {
+    const when = new Date(e.time);
+    if (isNaN(when.getTime())) return;
+    const iso = localISO(when, off);
+    const ymd = iso.slice(0, 10);
+    const det = (e.data && e.data.instant && e.data.instant.details) || {};
+    const n1 = e.data && e.data.next_1_hours;
+    const n6 = e.data && e.data.next_6_hours;
+    const sym = (n1 && n1.summary && n1.summary.symbol_code) || (n6 && n6.summary && n6.summary.symbol_code) || '';
+    const prep = n1 && n1.details ? (n1.details.precipitation_amount || 0)
+      : (n6 && n6.details ? (n6.details.precipitation_amount || 0) : 0);
+
+    if (n1 && hourly.time.length < 30) {
+      hourly.time.push(iso);
+      hourly.temperature_2m.push(toU(det.air_temperature));
+      hourly.weather_code.push(mnCode(sym));
+      hourly.precipitation_probability.push(null);
+      hourly.precipitation.push(prep);
+      hourly.visibility.push(null);
+      hourly.dew_point_2m.push(null);
+      hourly.is_day.push(iso.slice(11, 13) >= '06' && iso.slice(11, 13) < '18' ? 1 : 0);
+    }
+
+    const acc = dailyMap.get(ymd) || { min: Infinity, max: -Infinity, syms: {}, noon: '', prep: 0, wind: 0 };
+    const tv = det.air_temperature;
+    if (tv != null) { acc.min = Math.min(acc.min, tv); acc.max = Math.max(acc.max, tv); }
+    if (sym) acc.syms[sym] = (acc.syms[sym] || 0) + 1;
+    if (iso.slice(11, 13) === '12') acc.noon = sym;
+    acc.prep += prep;
+    if (det.wind_speed != null) acc.wind = Math.max(acc.wind, det.wind_speed * 3.6);
+    dailyMap.set(ymd, acc);
+  });
+
+  const dates = Array.from(dailyMap.keys()).sort().slice(0, 10);
+  const daily = {
+    time: [], weather_code: [], temperature_2m_max: [], temperature_2m_min: [],
+    sunrise: [], sunset: [], uv_index_max: [], precipitation_sum: [],
+    precipitation_probability_max: [], wind_speed_10m_max: [],
+  };
+  dates.forEach((dt) => {
+    const acc = dailyMap.get(dt);
+    let sym = acc.noon;
+    if (!sym) {
+      let best = -1;
+      Object.keys(acc.syms).forEach((k) => { if (acc.syms[k] > best) { best = acc.syms[k]; sym = k; } });
+    }
+    const st = sunTimes(dt, Number(city.lat), Number(city.lon), off);
+    daily.time.push(dt);
+    daily.weather_code.push(mnCode(sym));
+    daily.temperature_2m_max.push(toU(acc.max === -Infinity ? null : acc.max));
+    daily.temperature_2m_min.push(toU(acc.min === Infinity ? null : acc.min));
+    daily.sunrise.push(st.rise ? dt + 'T' + st.rise : null);
+    daily.sunset.push(st.set ? dt + 'T' + st.set : null);
+    daily.uv_index_max.push(null);
+    daily.precipitation_sum.push(Number((acc.prep || 0).toFixed(1)));
+    daily.precipitation_probability_max.push(null);
+    daily.wind_speed_10m_max.push(Number((acc.wind || 0).toFixed(1)));
+  });
+
+  const firstDet = (ts[0].data.instant.details) || {};
+  const nowIso = localISO(new Date(), off);
+  const todaySun = sunTimes(nowIso.slice(0, 10), Number(city.lat), Number(city.lon), off);
+  const hhmm = nowIso.slice(11, 16);
+  const isDay = !(todaySun.rise && todaySun.set) ? 1
+    : (hhmm >= todaySun.rise && hhmm < todaySun.set ? 1 : 0);
+  const temp = toU(firstDet.air_temperature);
+
+  const current = {
+    time: nowIso,
+    temperature_2m: temp == null ? daily.temperature_2m_max[0] : temp,
+    relative_humidity_2m: firstDet.relative_humidity == null ? null : firstDet.relative_humidity,
+    apparent_temperature: temp,
+    is_day: isDay,
+    weather_code: hourly.weather_code[0] == null ? daily.weather_code[0] : hourly.weather_code[0],
+    cloud_cover: firstDet.cloud_area_fraction == null ? null : firstDet.cloud_area_fraction,
+    pressure_msl: firstDet.air_pressure_at_sea_level == null ? null : firstDet.air_pressure_at_sea_level,
+    wind_speed_10m: firstDet.wind_speed == null ? null : firstDet.wind_speed * 3.6,
+    wind_direction_10m: firstDet.wind_from_direction == null ? 0 : firstDet.wind_from_direction,
+    wind_gusts_10m: null,
+  };
+  // 补上缺失的极值，避免界面上出现 NaN
+  if (daily.temperature_2m_max[0] == null) daily.temperature_2m_max[0] = current.temperature_2m;
+  if (daily.temperature_2m_min[0] == null) daily.temperature_2m_min[0] = current.temperature_2m;
+
+  const air = await fetchAir(city);
+  return {
+    weather: { current, daily, hourly, cn: null },
+    air,
+    src: 'metno',
+  };
+}
+
+async function fetchAll(city) {
+  if (!city) throw new Error('没有选中的城市');
+  const want = state.source || 'auto';
+
+  if (want === 'cn') return await fetchCN(city.code);
+  if (want === 'open-meteo') return await fetchOpenMeteo(city);
+  if (want === 'metno') {
+    try {
+      return await fetchMetNo(city);
+    } catch (e) {
+      if (!city.lat || !city.lon) throw e;
+      const out = await fetchOpenMeteo(city);
+      out.fellBack = '挪威气象局不可用，已回落 Open-Meteo';
+      return out;
+    }
+  }
+
+  // 自动：国内城市优先中国天气网，失败或境外城市走 Open-Meteo
+  if (city.code) {
+    try {
+      return await fetchCN(city.code);
+    } catch (e) {
+      if (!city.lat || !city.lon) throw e;
+    }
+  }
+  try {
+    return await fetchOpenMeteo(city);
+  } catch (e) {
+    if (!city.code) throw e;
+    const out = await fetchCN(city.code);
+    out.fellBack = 'Open-Meteo 不可用，已回落中国天气网';
+    return out;
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -648,15 +871,16 @@ function metric(k, label, svg, value, unit, sub) {
 
 function sunCard(daily, nowIso) {
   const rise = daily.sunrise[0], set = daily.sunset[0];
-  const t0 = Date.parse(rise), t1 = Date.parse(set), tn = Date.parse(nowIso);
-  const prog = clamp((tn - t0) / Math.max(1, t1 - t0), 0, 1);
+  const has = !!(rise && set) && !isNaN(Date.parse(rise)) && !isNaN(Date.parse(set));
+  const t0 = has ? Date.parse(rise) : 0, t1 = has ? Date.parse(set) : 1, tn = Date.parse(nowIso);
+  const prog = has ? clamp((tn - t0) / Math.max(1, t1 - t0), 0, 1) : 0;
   const theta = Math.PI + prog * Math.PI;
   const cx = 100 + 78 * Math.cos(theta);
   const cy = 88 + 56 * Math.sin(theta);
-  const lenMin = Math.round((t1 - t0) / 60000);
-  const lenTxt = Math.floor(lenMin / 60) + ' 小时 ' + (lenMin % 60) + ' 分';
+  const lenMin = has ? Math.round((t1 - t0) / 60000) : 0;
+  const lenTxt = has ? (Math.floor(lenMin / 60) + ' 小时 ' + (lenMin % 60) + ' 分') : '—';
   return `<section class="card sun">
-    <div class="card-h"><span class="card-t">日出日落</span><span class="card-n">${prog >= 1 ? '已日落' : prog <= 0 ? '未日出' : '白昼中'}</span></div>
+    <div class="card-h"><span class="card-t">日出日落</span><span class="card-n">${!has ? '暂无' : prog >= 1 ? '已日落' : prog <= 0 ? '未日出' : '白昼中'}</span></div>
     <div class="sunwrap">
       <svg viewBox="0 0 200 100" style="width:100%;height:142px;display:block">
         <line x1="8" y1="88" x2="192" y2="88" stroke="rgba(255,255,255,.18)" stroke-width="1"/>
@@ -667,8 +891,8 @@ function sunCard(daily, nowIso) {
       </svg>
     </div>
     <div class="sun-meta">
-      <div><span class="l">日出</span><span class="v">${fmtClock(rise)}</span></div>
-      <div class="r"><span class="l">日落</span><span class="v">${fmtClock(set)}</span></div>
+      <div><span class="l">日出</span><span class="v">${has ? fmtClock(rise) : '—'}</span></div>
+      <div class="r"><span class="l">日落</span><span class="v">${has ? fmtClock(set) : '—'}</span></div>
     </div>
     <div class="daylen">白昼 ${lenTxt}</div>
   </section>`;
@@ -775,25 +999,26 @@ function render() {
 
   // 逐日温度标尺（中国天气网有 15 天，界面只取前 10 天，保持与右栏等高）
   const dayCount = Math.min(daily.time.length, 10);
-  const dLo = daily.temperature_2m_min.slice(0, dayCount);
-  const dHi = daily.temperature_2m_max.slice(0, dayCount);
-  const weekMin = Math.min.apply(null, dLo);
-  const weekMax = Math.max.apply(null, dHi);
+  const dLo = daily.temperature_2m_min.slice(0, dayCount).filter(v => v != null);
+  const dHi = daily.temperature_2m_max.slice(0, dayCount).filter(v => v != null);
+  const weekMin = dLo.length ? Math.min.apply(null, dLo) : 0;
+  const weekMax = dHi.length ? Math.max.apply(null, dHi) : 0;
   const span = Math.max(1, weekMax - weekMin);
   let daysHtml = '';
   for (let i = 0; i < dayCount; i++) {
     const lo = daily.temperature_2m_min[i], high = daily.temperature_2m_max[i];
-    const left = clamp(((lo - weekMin) / span) * 100, 0, 100);
-    const right = clamp(((weekMax - high) / span) * 100, 0, 100);
-    const pp = daily.precipitation_probability_max[i] || 0;
+    const safeLo = lo == null ? weekMin : lo, safeHi = high == null ? weekMax : high;
+    const left = clamp(((safeLo - weekMin) / span) * 100, 0, 100);
+    const right = clamp(((weekMax - safeHi) / span) * 100, 0, 100);
+    const pp = daily.precipitation_probability_max[i] == null ? 0 : daily.precipitation_probability_max[i];
     const code = daily.weather_code[i];
     daysHtml += `<div class="drow">
       <span class="dn">${weekday(daily.time[i], today)}<small>${shortDate(daily.time[i])}</small></span>
       <div class="di">${icon((WX[code] || ['', 'cloud'])[1], true)}</div>
       <span class="dp${pp >= 10 ? '' : ' dim'}">${pp >= 10 ? pp + '%' : '—'}</span>
-      <span class="dlo">${Math.round(lo)}°</span>
+      <span class="dlo">${lo == null ? '—' : Math.round(lo) + '°'}</span>
       <div class="dbar"><i style="left:${left.toFixed(1)}%;right:${right.toFixed(1)}%"></i></div>
-      <span class="dhi">${Math.round(high)}°</span>
+      <span class="dhi">${high == null ? '—' : Math.round(high) + '°'}</span>
     </div>`;
   }
 
@@ -814,14 +1039,14 @@ function render() {
       metric('obs', '实况时间', MK.press, cn.updateTime || dash, '', '中国天气网 ' + (cn.city || '')),
     ].join('')
     : [
-      metric('feel', '体感温度', MK.feel, Math.round(cur.apparent_temperature) + '°', '', `实际 ${Math.round(cur.temperature_2m)}°`),
-      metric('hum', '相对湿度', MK.hum, Math.round(cur.relative_humidity_2m) + '%', '', cur.relative_humidity_2m > 80 ? '较潮湿' : cur.relative_humidity_2m < 35 ? '较干燥' : '湿度适中'),
-      metric('wind', '风速', MK.wind, Math.round(cur.wind_speed_10m), 'km/h', `${windName(cur.wind_direction_10m)} · 阵风 ${Math.round(cur.wind_gusts_10m)}`),
-      metric('press', '气压', MK.press, Math.round(cur.pressure_msl), 'hPa', '海平面气压'),
-      metric('vis', '能见度', MK.vis, visM == null ? dash : (visM / 1000).toFixed(visM >= 10000 ? 0 : 1), 'km', visM != null && visM < 2000 ? '能见度较低' : '视野良好'),
+      metric('feel', '体感温度', MK.feel, r0(cur.apparent_temperature) == null ? dash : r0(cur.apparent_temperature) + '°', '', `实际 ${r0(cur.temperature_2m) == null ? dash : r0(cur.temperature_2m) + '°'}`),
+      metric('hum', '相对湿度', MK.hum, r0(cur.relative_humidity_2m) == null ? dash : r0(cur.relative_humidity_2m) + '%', '', cur.relative_humidity_2m == null ? '' : cur.relative_humidity_2m > 80 ? '较潮湿' : cur.relative_humidity_2m < 35 ? '较干燥' : '湿度适中'),
+      metric('wind', '风速', MK.wind, r0(cur.wind_speed_10m) == null ? dash : r0(cur.wind_speed_10m), 'km/h', `${windName(cur.wind_direction_10m || 0)}${cur.wind_gusts_10m == null ? '' : ' · 阵风 ' + r0(cur.wind_gusts_10m)}`),
+      metric('press', '气压', MK.press, r0(cur.pressure_msl) == null ? dash : r0(cur.pressure_msl), 'hPa', '海平面气压'),
+      metric('vis', '能见度', MK.vis, visM == null ? dash : (visM / 1000).toFixed(visM >= 10000 ? 0 : 1), 'km', visM != null && visM < 2000 ? '能见度较低' : visM == null ? '该数据源不提供' : '视野良好'),
       metric('uv', '紫外线', MK.uv, daily.uv_index_max[0] == null ? dash : Math.round(daily.uv_index_max[0]), '', uvLevel(daily.uv_index_max[0])),
-      metric('dew', '露点', MK.dew, dew == null ? dash : Math.round(dew) + '°', '', dew != null && dew >= cur.temperature_2m - 1 ? '接近饱和' : '干燥'),
-      metric('rain', '今日降水', MK.rain, (daily.precipitation_sum[0] || 0).toFixed(1), 'mm', `概率 ${daily.precipitation_probability_max[0] || 0}%`),
+      metric('dew', '露点', MK.dew, dew == null ? dash : Math.round(dew) + '°', '', dew == null ? '该数据源不提供' : dew >= cur.temperature_2m - 1 ? '接近饱和' : '干燥'),
+      metric('rain', '今日降水', MK.rain, daily.precipitation_sum[0] == null ? dash : Number(daily.precipitation_sum[0]).toFixed(1), 'mm', `概率 ${daily.precipitation_probability_max[0] == null ? '—' : daily.precipitation_probability_max[0] + '%'}`),
     ].join('');
 
   // 空气
@@ -850,7 +1075,7 @@ function render() {
   const feelTxt = cur.apparent_temperature == null ? '' : `<span>体感 <b>${Math.round(cur.apparent_temperature)}°</b></span>`;
   const extraTxt = (cn
     ? (cn.windText ? `<span>风况 <b>${cn.windText}</b></span>` : '') + (cn.quality ? `<span>空气 <b>${cn.quality}</b></span>` : '')
-    : `<span>云量 <b>${Math.round(cur.cloud_cover)}%</b></span>`);
+    : (cur.cloud_cover == null ? '' : `<span>云量 <b>${Math.round(cur.cloud_cover)}%</b></span>`));
   const descTxt = (cn && cn.type) ? cn.type : wx[0];
 
   const hourCard = hasHourly
@@ -873,12 +1098,12 @@ function render() {
   <section class="card hero">
     <div>
       <div class="place"><h1>${city.name}</h1><span>${cityLabel(city)}</span></div>
-      <div class="temp"><span class="val">${Math.round(cur.temperature_2m)}</span><span class="deg">°${state.unit === 'f' ? 'F' : 'C'}</span></div>
+      <div class="temp"><span class="val">${r0(cur.temperature_2m) == null ? '—' : r0(cur.temperature_2m)}</span><span class="deg">°${state.unit === 'f' ? 'F' : 'C'}</span></div>
       <div class="desc">${descTxt}</div>
       <div class="meta">
         ${feelTxt}
-        <span>最高 <b>${Math.round(daily.temperature_2m_max[0])}°</b></span>
-        <span>最低 <b>${Math.round(daily.temperature_2m_min[0])}°</b></span>
+        <span>最高 <b>${r0(daily.temperature_2m_max[0]) == null ? '—' : r0(daily.temperature_2m_max[0])}°</b></span>
+        <span>最低 <b>${r0(daily.temperature_2m_min[0]) == null ? '—' : r0(daily.temperature_2m_min[0])}°</b></span>
         ${extraTxt}
       </div>
     </div>
@@ -921,8 +1146,12 @@ function render() {
 function renderFooter() {
   const f = $('#footer');
   if (!f) return;
-  const cnNow = state.data && state.data.weather && state.data.weather.cn;
-  const src = cnNow ? '数据来源 中国天气网 · 免注册' : '数据来源 Open-Meteo · 免密钥';
+  const d = state.data;
+  const used = d && d.src ? (SRC_NAME[d.src] || d.src) : '';
+  let src = '';
+  if (used && d.fellBack) src = '数据源 ' + used + ' · ' + d.fellBack;
+  else if (used) src = '数据源 ' + used + (state.source === 'auto' ? ' · 自动' : '') + ' · 免注册';
+  else src = '数据源 ' + (SRC_NAME[state.source] || '自动') + ' · 免注册';
   if (state.error) {
     f.innerHTML = `<span class="err">${state.error}</span><span>${src}</span>`;
     return;
@@ -952,7 +1181,8 @@ async function refresh(force) {
     state.updatedAt = Date.now();
     state.error = '';
   } catch (e) {
-    state.error = '数据获取失败：' + (e && e.message ? e.message : '网络异常') + '（点击刷新重试）';
+    const msg = (e && e.message) ? e.message : '网络异常';
+    state.error = '数据获取失败：' + msg + '（点右上角「数据源」换个来源，或点刷新重试）';
   } finally {
     state.loading = false;
     if (b) b.classList.remove('spin');
@@ -1056,6 +1286,23 @@ function renderThemePop() {
     '</div><div style="height:4px"></div>';
 }
 
+/* 数据源面板 */
+function renderSourcePop() {
+  const pop = $('#src-pop');
+  if (!pop) return;
+  pop.innerHTML = '<div class="pt">数据源 · 全部免注册</div>' +
+    SOURCES.map(s => `<div class="srcrow ${s.id === state.source ? 'on' : ''}" data-id="${s.id}">
+      <div class="sbody">
+        <div class="nm">${s.name}<i class="tg">${s.tag}</i></div>
+        <div class="ds">${s.sub}</div>
+      </div>
+      <span class="ck">${s.id === state.source ? checkSvg : ''}</span>
+    </div>`).join('') +
+    '<p class="srcnote">切换后立即重新获取；取不到数据时自动尝试其他免注册源。当前：' +
+    (SRC_NAME[state.source] || '自动') + '</p>';
+}
+const checkSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><path d="m4 12.5 5 5L20 6.5"/></svg>';
+
 /* ------------------------------------------------------------------ */
 /* 启动                                                                */
 /* ------------------------------------------------------------------ */
@@ -1073,14 +1320,17 @@ function shell(root) {
       <div class="brand"><span class="dot"></span>天气</div>
       <div class="chips" id="chips"></div>
       <div class="tools">
-        <button class="btn" id="btn-search" title="搜索城市 (/)">
+        <button class="btn icon" id="btn-search" title="搜索城市 (/)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
-          <span>搜索城市</span>
         </button>
         <div class="unit">
           <button data-u="c" class="${state.unit === 'c' ? 'on' : ''}">°C</button>
           <button data-u="f" class="${state.unit === 'f' ? 'on' : ''}">°F</button>
         </div>
+        <button class="btn" id="btn-src" title="切换数据源">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5.5" rx="7.5" ry="2.8"/><path d="M4.5 5.5v6c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8v-6"/><path d="M4.5 11.5v6c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8v-6"/></svg>
+          <span>数据源</span>
+        </button>
         <button class="btn" id="btn-theme" title="切换配色">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v17M3.5 12h17"/></svg>
           <span>主题</span>
@@ -1105,11 +1355,13 @@ function shell(root) {
       <div class="results" id="results"></div>
     </div>
   </div>
-  <div class="pop" id="theme-pop"></div>`;
+  <div class="pop" id="theme-pop"></div>
+  <div class="pop srcpop" id="src-pop"></div>`;
 
   fx.mount();
   renderChips();
   renderThemePop();
+  renderSourcePop();
 
   const content = $('#content');
   content.innerHTML = '<section class="card skeleton">正在获取天气数据…</section>';
@@ -1118,7 +1370,29 @@ function shell(root) {
   $('#btn-theme').onclick = (e) => {
     e.stopPropagation();
     const pop = $('#theme-pop');
+    document.getElementById('src-pop').classList.remove('on');
     pop.classList.toggle('on');
+  };
+  $('#btn-src').onclick = (e) => {
+    e.stopPropagation();
+    const pop = $('#src-pop');
+    $('#theme-pop').classList.remove('on');
+    renderSourcePop();
+    pop.classList.toggle('on');
+  };
+  $('#src-pop').onclick = (e) => {
+    const row = e.target.closest('.srcrow');
+    if (!row) return;
+    const id = row.dataset.id;
+    if (!SOURCES.some(s => s.id === id) || id === state.source) {
+      $('#src-pop').classList.remove('on');
+      return;
+    }
+    state.source = id;
+    save();
+    renderSourcePop();
+    $('#src-pop').classList.remove('on');
+    refresh(true);
   };
   $('#btn-refresh').onclick = () => refresh(true);
 
@@ -1200,10 +1474,19 @@ function shell(root) {
     if (pop.classList.contains('on') && !e.target.closest('#theme-pop') && !e.target.closest('#btn-theme')) {
       pop.classList.remove('on');
     }
+    const sp = document.getElementById('src-pop');
+    if (sp && sp.classList.contains('on') && !e.target.closest('#src-pop') && !e.target.closest('#btn-src')) {
+      sp.classList.remove('on');
+    }
   });
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { closeSearch(); $('#theme-pop').classList.remove('on'); }
+    if (e.key === 'Escape') {
+      closeSearch();
+      $('#theme-pop').classList.remove('on');
+      const sp = document.getElementById('src-pop');
+      if (sp) sp.classList.remove('on');
+    }
     if ((e.key === '/' || (e.ctrlKey && e.key.toLowerCase() === 'k')) && !/input|textarea/i.test(document.activeElement.tagName)) {
       e.preventDefault(); openSearch();
     }
@@ -1223,7 +1506,7 @@ export async function mount(root) {
   if (root.dataset.mounted === '1') return;
   root.dataset.mounted = '1';
 
-  const cssHref = new URL('./style.css', import.meta.url).href + '?v=19';
+  const cssHref = new URL('./style.css', import.meta.url).href + '?v=22';
   if (!document.querySelector('link[data-weather-css]')) {
     const link = document.createElement('link');
     link.rel = 'stylesheet';
@@ -1234,6 +1517,11 @@ export async function mount(root) {
 
   load();
   if (!state.cities.length) state.cities = DEFAULT_CITIES.slice();
+
+  // 调试/预览用：?src=metno 强制数据源，?ui=source 直接展开数据源面板
+  const qp = new URLSearchParams(location.search);
+  const qsrc = qp.get('src');
+  if (qsrc && SOURCES.some(s => s.id === qsrc)) state.source = qsrc;
 
   if (location.search.indexOf('noanim') >= 0) {
     const st = document.createElement('style');
@@ -1248,6 +1536,7 @@ export async function mount(root) {
     const ui = new URLSearchParams(location.search).get('ui');
     if (ui === 'search') { openSearch(); doSearch('大余'); }
     if (ui === 'theme') { $('#theme-pop').classList.add('on'); }
+    if (ui === 'source') { renderSourcePop(); $('#src-pop').classList.add('on'); }
   }
 
   if (location.search.indexOf('debug') >= 0) {

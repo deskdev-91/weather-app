@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Net;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -13,6 +14,21 @@ namespace WeatherApp
         internal static readonly string LogPath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "DoubaoWeather", "error.log");
+
+        /* 启动参数（调试用）：--src=metno 指定数据源、--ui=source 直接展开数据源面板 */
+        internal static string StartQuery = "";
+
+        private static string ParseQuery(string[] args)
+        {
+            string q = "";
+            for (int i = 0; i < args.Length; i++)
+            {
+                string a = args[i] ?? "";
+                if (a.StartsWith("--src=")) q += "&src=" + a.Substring(6);
+                else if (a.StartsWith("--ui=")) q += "&ui=" + a.Substring(5);
+            }
+            return q.Length == 0 ? "" : "?x=1" + q;
+        }
 
         internal static void Log(string text)
         {
@@ -27,6 +43,7 @@ namespace WeatherApp
         [STAThread]
         private static void Main()
         {
+            Program.StartQuery = ParseQuery(Environment.GetCommandLineArgs());
             AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e)
             {
                 Log("UNHANDLED: " + (e.ExceptionObject == null ? "null" : e.ExceptionObject.ToString()));
@@ -181,6 +198,8 @@ namespace WeatherApp
 
                 // 中国天气网接口（http）由宿主进程代理抓取，页面通过 host object 调用
                 core.AddHostObjectToScript("cnweather", new CnBridge());
+                // 通用取数桥：所有免注册数据源都走宿主进程，既绕开 CORS，也能带自定义 UA
+                core.AddHostObjectToScript("net", new NetBridge());
 
                 if (!Directory.Exists(assetsDir))
                 {
@@ -189,7 +208,7 @@ namespace WeatherApp
                 }
 
                 core.SetVirtualHostNameToFolderMapping("weather.app", assetsDir, CoreWebView2HostResourceAccessKind.Allow);
-                string startUrl = "https://weather.app/index.html";
+                string startUrl = "https://weather.app/index.html" + Program.StartQuery;
                 core.Navigate(startUrl);
             }
             catch (Exception ex)
@@ -256,6 +275,77 @@ namespace WeatherApp
                 if (s[i] < '0' || s[i] > '9') return false;
             }
             return true;
+        }
+    }
+
+    /* 通用取数桥：只放行白名单里的免注册数据源，页面通过 net.Get(url) 取回原始 JSON 文本 */
+    [System.Runtime.InteropServices.ComVisible(true)]
+    [System.Runtime.InteropServices.ClassInterface(System.Runtime.InteropServices.ClassInterfaceType.AutoDual)]
+    public class NetBridge
+    {
+        private static readonly string[] Allowed =
+        {
+            "https://api.open-meteo.com/v1/",
+            "https://air-quality-api.open-meteo.com/v1/",
+            "https://geocoding-api.open-meteo.com/v1/",
+            "https://api.met.no/weatherapi/",
+            "http://t.weather.itboy.net/api/weather/city/"
+        };
+
+        private const string UA = "WeatherApp/1.0 (desktop weather client; +https://github.com/deskdev-91/weather-app)";
+
+        static NetBridge()
+        {
+            // .NET Framework 默认只开 TLS 1.0，现代站点会直接拒绝握手
+            try
+            {
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 /*TLS1.2*/ | (SecurityProtocolType)768 /*TLS1.1*/ | SecurityProtocolType.Tls;
+            }
+            catch { }
+        }
+
+        public string Get(string url)
+        {
+            if (string.IsNullOrEmpty(url)) return Err("empty url");
+            bool ok = false;
+            for (int i = 0; i < Allowed.Length; i++)
+            {
+                if (url.StartsWith(Allowed[i], StringComparison.OrdinalIgnoreCase)) { ok = true; break; }
+            }
+            if (!ok) return Err("blocked host");
+
+            try
+            {
+                System.Net.HttpWebRequest req = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(url);
+                req.UserAgent = UA;
+                req.Accept = "application/json,*/*";
+                req.Headers["Accept-Encoding"] = "identity";
+                req.Timeout = 12000;
+                req.ReadWriteTimeout = 12000;
+                using (System.Net.HttpWebResponse resp = (System.Net.HttpWebResponse)req.GetResponse())
+                using (System.IO.StreamReader sr = new System.IO.StreamReader(resp.GetResponseStream(), System.Text.Encoding.UTF8))
+                {
+                    return sr.ReadToEnd();
+                }
+            }
+            catch (System.Net.WebException wex)
+            {
+                string detail = wex.Message;
+                System.Net.HttpWebResponse r = wex.Response as System.Net.HttpWebResponse;
+                if (r != null) detail = "HTTP " + (int)r.StatusCode;
+                Program.Log("NET fail " + url + " : " + detail);
+                return Err(detail);
+            }
+            catch (Exception ex)
+            {
+                Program.Log("NET fail " + url + " : " + ex.Message);
+                return Err(ex.Message);
+            }
+        }
+
+        private static string Err(string msg)
+        {
+            return "{\"__error\":\"" + (msg ?? "unknown").Replace("\\", "/").Replace("\"", "'").Replace("\r", " ").Replace("\n", " ") + "\"}";
         }
     }
 }

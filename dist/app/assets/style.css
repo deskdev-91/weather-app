@@ -152,7 +152,7 @@ body {
 @keyframes appIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
 
 .topbar {
-  display: flex; align-items: center; gap: 16px;
+  display: flex; align-items: center; gap: 12px;
   flex-wrap: wrap;
 }
 .brand {
@@ -165,12 +165,12 @@ body {
   background: url("./icon.png") center / cover no-repeat;
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .12), 0 2px 8px rgba(0, 0, 0, .35);
 }
-.chips { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.chips { display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .chips::-webkit-scrollbar { display: none; }
 .chip {
   flex: 0 0 auto;
   display: inline-flex; align-items: center; gap: 7px;
-  height: 32px; padding: 0 13px;
+  height: 32px; padding: 0 11px;
   border-radius: 999px; border: 1px solid var(--stroke);
   background: var(--glass-2); color: var(--fg2);
   font-size: 13px; cursor: pointer;
@@ -185,7 +185,7 @@ body {
 .chip:hover .x { opacity: .6; }
 .chip .x:hover { opacity: 1; }
 
-.tools { display: flex; align-items: center; gap: 10px; }
+.tools { display: flex; align-items: center; gap: 8px; }
 .btn {
   display: inline-flex; align-items: center; gap: 7px;
   height: 36px; padding: 0 15px;
@@ -194,6 +194,7 @@ body {
   font: inherit; font-size: 13px; cursor: pointer;
   transition: .2s ease; backdrop-filter: blur(12px);
 }
+.btn.icon { width: 38px; padding: 0; justify-content: center; }
 .btn:hover { background: var(--glass); transform: translateY(-1px); }
 .btn:active { transform: translateY(0) scale(.98); }
 .btn svg { width: 15px; height: 15px; opacity: .85; }
@@ -300,6 +301,8 @@ body {
   display: flex; gap: 8px; overflow-x: auto;
   padding-bottom: 2px; align-items: stretch;
   scrollbar-width: none; scroll-snap-type: x proximity;
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 26px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 26px), transparent 100%);
 }
 .hscroll::-webkit-scrollbar { height: 0; display: none; }
 .hitem {
@@ -460,6 +463,43 @@ body {
 .sw:hover i { transform: translateY(-2px) scale(1.04); }
 .sw.on i { box-shadow: 0 0 0 2px var(--fg), 0 0 18px rgba(255, 255, 255, .35); }
 .sw.on span { color: var(--fg); font-weight: 600; }
+
+/* ---------------- 数据源面板 ---------------- */
+.srcpop { width: 372px; padding: 14px 12px 10px; }
+.srcrow {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 11px 12px; border-radius: 14px; cursor: pointer;
+  transition: background .18s ease, box-shadow .18s ease;
+  border: 1px solid transparent;
+}
+.srcrow:hover { background: var(--chip); }
+.srcrow.on {
+  background: var(--glass-2); border-color: var(--stroke);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .10);
+}
+.srcrow .sbody { min-width: 0; }
+.srcrow .nm {
+  display: flex; align-items: center; gap: 7px;
+  font-size: 14px; font-weight: 600; color: var(--fg);
+}
+.srcrow .tg {
+  font-style: normal; font-size: 10px; font-weight: 600; line-height: 1.6;
+  padding: 0 7px; border-radius: 999px;
+  background: rgba(255, 255, 255, .14); color: var(--fg2);
+  letter-spacing: .02em;
+}
+.srcrow.on .tg { background: rgba(255, 255, 255, .22); color: var(--fg); }
+.srcrow .ds { margin-top: 4px; font-size: 11.5px; line-height: 1.55; color: var(--fg2); }
+.srcrow .ck {
+  margin-left: auto; flex: 0 0 auto; width: 18px; height: 18px;
+  color: var(--fg); opacity: 0; transition: opacity .18s ease;
+}
+.srcrow .ck svg { width: 18px; height: 18px; display: block; }
+.srcrow.on .ck { opacity: 1; }
+.srcnote {
+  margin: 8px 6px 2px; font-size: 11px; line-height: 1.6; color: var(--fg2);
+  border-top: 1px solid var(--stroke); padding-top: 9px;
+}
 
 /* ---------------- 骨架 / 空态 ---------------- */
 .skeleton { padding: 40px; text-align: center; color: var(--fg2); font-size: 13px; }
