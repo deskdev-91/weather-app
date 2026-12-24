@@ -700,6 +700,7 @@ const fx = {
   flows: [], foam: [], ripples: [], waterFill: 0, drain: false, drainBtn: null,
   film: [], drips: [], bubbles: [],
   snowFill: 0, caps: [], puffs: [], snowPreset: null, snowLast: 0,
+  snowPhase: 'pile', snowHold: 0, snowMelt: 0,
 
   mount() {
     if (this.canvas) return;
@@ -742,6 +743,8 @@ const fx = {
       this.snowPreset = clamp(+sf0 || 0, 0, 1);
       this.snowFill = this.snowPreset;
     }
+    const sm0 = u.get('snowmelt');                          /* 调试：?snowmelt=1 直接看化雪的样子 */
+    if (sm0 != null) this.snowMelt = clamp(+sm0 || 0, 0, 1);
     this.syncDrain();
   },
   setDrain(on) {
@@ -837,6 +840,9 @@ const fx = {
       this.snowFill = this.snowPreset != null ? this.snowPreset : 0;   /* 每次进雪天，积雪从薄开始堆 */
       this.puffs = [];
       this.snowLast = 0;
+      this.snowPhase = 'pile';
+      this.snowHold = 0;
+      this.snowMelt = 0;
       this.caps = this.surfaces.map((s, i) => ({ h: this.caps[i] ? this.caps[i].h : 0, n: rnd(0, 6.28) }));
       /* 四档雪量：1 小雪 / 2 中雪 / 3 大雪 / 4 暴雪，雪片数量、大小、速度都跟着变 */
       const SL = [

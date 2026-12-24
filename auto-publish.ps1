@@ -2,15 +2,18 @@
   天气 · Weather —— 自动检查 + 自动发布流水线
   用法（必须用 pwsh 7 执行，避免中文路径乱码）：
     pwsh -NoProfile -File .\auto-publish.ps1 -CheckOnly        # 只体检：JS 语法 + HTML 引用 + 编译，不提交
-    pwsh -NoProfile -File .\auto-publish.ps1                    # 有改动才提交并推送（不打 Release）
+    pwsh -NoProfile -File .\auto-publish.ps1 -Auto              # 定时任务用：有改动才提交推送；README 出现比已发布更新的版本号才发 Release
+    pwsh -NoProfile -File .\auto-publish.ps1                    # 有改动就提交并推送（不发 Release）
     pwsh -NoProfile -File .\auto-publish.ps1 -Release            # 提交 + 推送 + 打包 zip + 发 GitHub Release
     pwsh -NoProfile -File .\auto-publish.ps1 -Release -Version 1.0.8 -Note "改动说明"
+  日志：-Auto 模式会把每一步追加到 build\autopublish.log
   退出码：0 成功/无改动；2 检查失败（需要修）；3 发布环节失败
   约定：不碰正在运行中的成品目录（..\天气应用），构建全部在 TEMP 暂存目录完成。
 #>
 [CmdletBinding()]
 param(
   [switch]$CheckOnly,
+  [switch]$Auto,
   [switch]$Release,
   [string]$Version,
   [string]$Note = '',
@@ -24,11 +27,26 @@ $repo    = $PSScriptRoot
 $zipDir  = Split-Path $repo -Parent
 $stage   = Join-Path $env:TEMP 'weather-autopublish'
 $pkg     = Join-Path $stage 'pkg'
+$logPath = Join-Path $repo 'build\autopublish.log'
 $assetName = { param($v) "WeatherApp-Windows-v$v.zip" }
 $ghRepo  = 'deskdev-91/weather-app'
 $appTitle = '天气 · Weather'
 
-function Say($msg) { Write-Host $msg }
+# 单实例锁：计划任务和手动运行撞车时，后到的一方直接退出
+try {
+  $lockFs = [System.IO.File]::Open((Join-Path $env:TEMP 'weather-autopublish.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+} catch {
+  Write-Host '[SKIP] 已有一个流水线实例在跑，本轮跳过'
+  exit 0
+}
+
+function Say($msg) {
+  Write-Host $msg
+  if ($Auto) {
+    New-Item -ItemType Directory -Force -Path (Split-Path $logPath) | Out-Null
+    Add-Content -LiteralPath $logPath -Value ("[{0:yyyy-MM-dd HH:mm:ss}] {1}" -f (Get-Date), $msg) -Encoding utf8
+  }
+}
 function Fail($msg) { Write-Host "[FAIL] $msg"; exit 2 }
 function Die($msg) { Write-Host "[FAIL] $msg"; exit 3 }
 
@@ -110,13 +128,41 @@ if ($CheckOnly) {
 
 # ---------- 4. 版本号 ----------
 $readmePath = Join-Path $repo 'README.md'
+
+# 已发布版本 = 远端 tag 里最大的 vX.Y.Z
+$remoteLatest = [version]'0.0.0'
+try {
+  foreach ($t in @(git ls-remote --tags origin 2>$null)) {
+    $name = (($t -split "`t")[1]) -replace '^refs/tags/', '' -replace '\^\{\}$', ''
+    if ($name -match '^v?(\d+\.\d+\.\d+)$') {
+      $v = [version]$Matches[1]
+      if ($v -gt $remoteLatest) { $remoteLatest = $v }
+    }
+  }
+} catch { }
+
+# 待发布版本 = README 版本记录里最大的 vX.Y.Z
+$readme = Get-Content -LiteralPath $readmePath -Raw
+$readmeMax = [version]'0.0.0'
+foreach ($m in [regex]::Matches($readme, '\*\*v(\d+\.\d+\.\d+)\*\*')) {
+  $v = [version]$m.Groups[1].Value
+  if ($v -gt $readmeMax) { $readmeMax = $v }
+}
+
+if ($Auto -and -not $Version) {
+  if ($readmeMax -gt $remoteLatest) {
+    $Version = $readmeMax.ToString()
+    $Release = [switch]::new($true)
+    Say "[INFO] 检测到新版本记录 v$Version（已发布最新 v$remoteLatest），本轮发版"
+  } else {
+    $Release = [switch]::new($false)
+    Say '[INFO] README 版本号未超过已发布版本，本轮只提交推送、不发 Release'
+  }
+}
+
 if (-not $Version) {
-  $readme = Get-Content -LiteralPath $readmePath -Raw
-  $vers = [regex]::Matches($readme, '\*\*v(\d+)\.(\d+)\.(\d+)\*\*') |
-          ForEach-Object { [version]("{0}.{1}.{2}" -f $_.Groups[1].Value, $_.Groups[2].Value, $_.Groups[3].Value) }
-  if (-not $vers) { Fail 'README 里找不到历史版本号，请用 -Version 指定' }
-  $latest = ($vers | Sort-Object -Descending | Select-Object -First 1)
-  $Version = "{0}.{1}.{2}" -f $latest.Major, $latest.Minor, ($latest.Build + 1)
+  if ($readmeMax -eq [version]'0.0.0') { Fail 'README 里找不到历史版本号，请用 -Version 指定' }
+  $Version = "{0}.{1}.{2}" -f $readmeMax.Major, $readmeMax.Minor, ($readmeMax.Build + 1)
 }
 Say "[INFO] 目标版本：v$Version"
 
