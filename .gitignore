@@ -6,3 +6,4 @@ dist/*.log
 Thumbs.db
 dist/预览.png
 
+build/autopublish.log
