@@ -923,69 +923,105 @@ const fx = {
     }
     ctx.globalAlpha = 1;
   },
-  /* 窗沿放水口：暗槽 + 格栅；开着且水没排完时，水从口子往下灌走 */
+  /* 窗沿放水口：边框上开一个口子；开水时水往下泄，泄进底边口子里就没了 */
   drawDrain(ctx, dt, dim) {
-    const dx = this.drainX(), hw = 46, hy = this.h - 22;
+    const dx = this.drainX(), open = this.drain && this.waterFill > .02;
+    const surf = this.surfaceY(dx) + 1, H = Math.max(14, this.h - surf);
+    ctx.globalAlpha = 1;
+
+    if (open) {
+      /* 泄下去的水帘：越往下越散，最后一段淡出 */
+      const g = ctx.createLinearGradient(0, surf, 0, this.h);
+      g.addColorStop(0, 'rgba(208,240,255,' + (.62 * dim).toFixed(3) + ')');
+      g.addColorStop(.42, 'rgba(158,212,240,' + (.42 * dim).toFixed(3) + ')');
+      g.addColorStop(.78, 'rgba(126,182,216,' + (.2 * dim).toFixed(3) + ')');
+      g.addColorStop(1, 'rgba(110,168,206,0)');
+      ctx.fillStyle = g;
+      /* 三遍叠画：内层亮、外层淡，边缘不出现硬线 */
+      for (const pw of [[1, 1], [.72, .5], [.45, .42]]) {
+        const w0 = 21 * pw[0], w1 = 27 * pw[0];
+        ctx.globalAlpha = pw[1];
+        ctx.beginPath();
+        ctx.moveTo(dx - w0, surf);
+        ctx.quadraticCurveTo(dx - w0 * .62, surf + H * .5, dx - w1, this.h);
+        ctx.lineTo(dx + w1, this.h);
+        ctx.quadraticCurveTo(dx + w0 * .62, surf + H * .5, dx + w0, surf);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      /* 快速下滑的水线 */
+      for (let i = 0; i < 7; i++) {
+        const ph = ((this.t * 2.4 + i * .143) % 1);
+        const y0 = surf + ph * H;
+        const xx = dx + Math.sin(i * 2.31) * (5 + ph * 20);
+        const len = 10 + ph * 26;
+        ctx.globalAlpha = (1 - ph) * .55 * dim;
+        ctx.strokeStyle = '#eefaff';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(xx, y0);
+        ctx.lineTo(xx, Math.min(this.h, y0 + len));
+        ctx.stroke();
+      }
+      /* 飞散下落的水珠：越落越淡 */
+      for (let i = 0; i < 10; i++) {
+        const ph = ((this.t * 1.9 + i * .173) % 1);
+        const yy = surf + ph * H;
+        const xx = dx + Math.sin(i * 1.73 + this.t * 1.1) * (9 + ph * 22);
+        const r = 2 - ph * 1.5;
+        if (r <= .3) continue;
+        ctx.globalAlpha = (1 - ph * ph) * .85 * dim;
+        ctx.fillStyle = '#f4fcff';
+        ctx.beginPath();
+        ctx.arc(xx, yy, r, 0, 6.284);
+        ctx.fill();
+      }
+      /* 水面上的水被抽向口子 */
+      for (let i = 0; i < 8; i++) {
+        const ph = ((this.t * .85 + i * .125) % 1);
+        const side = i % 2 ? 1 : -1;
+        const x0 = dx + side * (24 + (1 - ph) * 96);
+        const yy = this.surfaceY(x0) + 1.2;
+        ctx.globalAlpha = ph * .48 * dim;
+        ctx.strokeStyle = '#e8f8ff';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(x0, yy);
+        ctx.lineTo(x0 - side * 13, yy + 1);
+        ctx.stroke();
+      }
+      /* 被吸进去的旋纹 */
+      for (let i = 0; i < 3; i++) {
+        const ph = ((this.t * .9 + i / 3) % 1);
+        ctx.globalAlpha = (1 - ph) * .42 * dim;
+        ctx.strokeStyle = '#dff4ff';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.ellipse(dx, this.h - 4, 10 + ph * 30, (10 + ph * 30) * .15, 0, 0, 6.284);
+        ctx.stroke();
+      }
+    }
+
+    /* 底边上的口子（半露在边框上），水正好在这里消失 */
     ctx.globalAlpha = 1;
     ctx.beginPath();
-    ctx.moveTo(dx - hw, this.h);
-    ctx.lineTo(dx - hw, hy + 6);
-    ctx.quadraticCurveTo(dx - hw, hy, dx - hw + 7, hy);
-    ctx.lineTo(dx + hw - 7, hy);
-    ctx.quadraticCurveTo(dx + hw, hy, dx + hw, hy + 6);
-    ctx.lineTo(dx + hw, this.h);
-    ctx.closePath();
-    ctx.fillStyle = 'rgba(3,11,17,' + (.78 * dim).toFixed(3) + ')';
+    ctx.ellipse(dx, this.h - 1, 44, 12, 0, 0, 6.284);
+    ctx.fillStyle = 'rgba(3,10,15,' + (.88 * dim).toFixed(3) + ')';
     ctx.fill();
-    ctx.strokeStyle = 'rgba(158,204,232,' + (.4 * dim).toFixed(3) + ')';
+    ctx.strokeStyle = 'rgba(150,198,228,' + (.32 * dim).toFixed(3) + ')';
     ctx.lineWidth = 1.1;
     ctx.stroke();
-    /* 格栅 */
-    ctx.strokeStyle = 'rgba(146,192,220,' + (.26 * dim).toFixed(3) + ')';
-    ctx.lineWidth = 1.7;
+    /* 口子里的格栅（开着时几乎隐去） */
+    ctx.strokeStyle = 'rgba(146,192,220,' + ((open ? .08 : .3) * dim).toFixed(3) + ')';
+    ctx.lineWidth = 1.6;
     for (let i = -3; i <= 3; i++) {
       ctx.beginPath();
-      ctx.moveTo(dx + i * 11, hy + 2);
-      ctx.lineTo(dx + i * 11, this.h);
+      ctx.moveTo(dx + i * 12, this.h - 9);
+      ctx.lineTo(dx + i * 12, this.h);
       ctx.stroke();
     }
-    if (!this.drain || this.waterFill < .02) return;
-    /* 往下灌的水柱 */
-    const surf = this.surfaceY(dx) + 2;
-    const g = ctx.createLinearGradient(0, surf, 0, this.h);
-    g.addColorStop(0, 'rgba(198,234,252,' + (.5 * dim).toFixed(3) + ')');
-    g.addColorStop(.7, 'rgba(140,196,228,' + (.3 * dim).toFixed(3) + ')');
-    g.addColorStop(1, 'rgba(90,146,180,' + (.16 * dim).toFixed(3) + ')');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.moveTo(dx - 20, surf);
-    ctx.quadraticCurveTo(dx - 13, (surf + this.h) / 2, dx - 10, this.h);
-    ctx.lineTo(dx + 10, this.h);
-    ctx.quadraticCurveTo(dx + 13, (surf + this.h) / 2, dx + 20, surf);
-    ctx.closePath();
-    ctx.fill();
-    /* 顺着水柱滑落的高光 */
-    for (let i = 0; i < 4; i++) {
-      const ph = ((this.t * 1.6 + i * .27) % 1);
-      const yy = surf + ph * (this.h - surf);
-      const w = 12 - ph * 5;
-      ctx.globalAlpha = (1 - ph) * .5 * dim;
-      ctx.fillStyle = '#eaf8ff';
-      ctx.beginPath();
-      ctx.ellipse(dx + Math.sin(ph * 7 + i) * 4, yy, w * .7, 1.5, 0, 0, 6.284);
-      ctx.fill();
-    }
-    /* 槽口的抽水旋纹：一圈圈被吸进去 */
-    for (let i = 0; i < 3; i++) {
-      const ph = ((this.t * .9 + i / 3) % 1);
-      ctx.globalAlpha = (1 - ph) * .45 * dim;
-      ctx.strokeStyle = '#dff4ff';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.ellipse(dx, this.h - 6, 10 + ph * 34, (10 + ph * 34) * .16, 0, 0, 6.284);
-      ctx.stroke();
-    }
-    ctx.globalAlpha = 1;
   },
   loop() {
     this.raf = requestAnimationFrame(() => this.loop());
@@ -1850,7 +1886,7 @@ export async function mount(root) {
   if (root.dataset.mounted === '1') return;
   root.dataset.mounted = '1';
 
-  const cssHref = new URL('./style.css', import.meta.url).href + '?v=41';
+  const cssHref = new URL('./style.css', import.meta.url).href + '?v=44';
   if (!document.querySelector('link[data-weather-css]')) {
     const link = document.createElement('link');
     link.rel = 'stylesheet';
