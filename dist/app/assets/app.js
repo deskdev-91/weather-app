@@ -697,6 +697,7 @@ async function fetchAll(city) {
 const fx = {
   canvas: null, ctx: null, w: 0, h: 0, dpr: 1,
   scene: 'clear-day', items: [], splashes: [], surfaces: [], raf: 0, t: 0, flash: 0, rainLv: 3,
+  flows: [], foam: [], ripples: [],
 
   mount() {
     if (this.canvas) return;
@@ -779,12 +780,99 @@ const fx = {
           });
         }
       }
+      this.initWater();
     } else if (s === 'snow') {
       for (let i = 0; i < 90; i++) {
         this.items.push({ k: 'flake', x: rnd(0, this.w), y: rnd(0, this.h), r: rnd(1.4, 3.4), sp: rnd(18, 52), p: rnd(0, 6.28), a: rnd(.4, .9) });
       }
     }
     void n;
+  },
+  /* 窗沿积水：水面随雨强升高，水面有波峰、水里有流动高光、水上漂泡沫 */
+  initWater() {
+    this.flows = [];
+    for (let i = 0; i < 34; i++) {
+      this.flows.push({
+        x: rnd(0, this.w), d: rnd(.05, .95), len: rnd(24, 120),
+        sp: rnd(18, 66) * (Math.random() > .25 ? 1 : -1), a: rnd(.09, .28), w: rnd(.8, 2.2),
+      });
+    }
+    this.foam = [];
+    for (let i = 0; i < 60; i++) {
+      this.foam.push({ x: rnd(0, this.w), d: rnd(0, .2), r: rnd(.5, 1.8), sp: rnd(5, 34), p: rnd(0, 6.28), a: rnd(.3, .8) });
+    }
+    this.ripples = [];
+  },
+  waterH() { return 16 + this.rainLv * 9; },
+  surfaceY(x) {
+    const amp = 1 + this.rainLv * .3, b = this.h - this.waterH();
+    return b
+      + Math.sin(x * .0165 + this.t * 1.75) * 2.4 * amp
+      + Math.sin(x * .043 - this.t * 2.5) * 1.2 * amp
+      + Math.sin(x * .0072 + this.t * .85) * 1.7 * amp;
+  },
+  /* 底部流水层：压暗水底 + 水体渐变 + 起伏水面亮线 + 流动高光条 + 泡沫 */
+  drawWater(ctx, dt, dim) {
+    const wh = this.waterH(), base = this.h - wh;
+    ctx.beginPath();
+    ctx.moveTo(0, this.h);
+    for (let x = 0; x <= this.w + 10; x += 10) ctx.lineTo(x, this.surfaceY(x));
+    ctx.lineTo(this.w, this.h);
+    ctx.closePath();
+    /* 先压一层暗水底，保证水面在亮卡片前也能立住 */
+    ctx.fillStyle = 'rgba(7,20,30,' + (.34 * dim).toFixed(3) + ')';
+    ctx.fill();
+    const g = ctx.createLinearGradient(0, base - 6, 0, this.h);
+    g.addColorStop(0, 'rgba(132,196,232,' + (.3 * dim).toFixed(3) + ')');
+    g.addColorStop(.45, 'rgba(92,150,188,' + (.2 * dim).toFixed(3) + ')');
+    g.addColorStop(1, 'rgba(212,242,255,' + (.32 * dim).toFixed(3) + ')');
+    ctx.fillStyle = g;
+    ctx.fill();
+
+    /* 水面亮线（随波形起伏）+ 下方一条淡反光 */
+    ctx.beginPath();
+    for (let x = 0; x <= this.w + 10; x += 10) {
+      const y = this.surfaceY(x);
+      if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = 'rgba(232,248,255,' + (.72 * dim).toFixed(3) + ')';
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+    ctx.beginPath();
+    for (let x = 0; x <= this.w + 10; x += 10) {
+      const y = this.surfaceY(x) + 3.5;
+      if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = 'rgba(214,240,255,' + (.24 * dim).toFixed(3) + ')';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    /* 水中流动的高光条 */
+    ctx.lineCap = 'round';
+    for (const f of this.flows) {
+      f.x += f.sp * dt * (1 + this.rainLv * .12);
+      if (f.x - f.len > this.w + 60) f.x = -f.len - 20;
+      if (f.x + f.len < -60) f.x = this.w + f.len + 20;
+      ctx.globalAlpha = f.a * dim;
+      ctx.strokeStyle = '#e3f5ff';
+      ctx.lineWidth = f.w;
+      const yy = base + 2 + f.d * (wh - 5);
+      ctx.beginPath();
+      ctx.moveTo(f.x, yy);
+      ctx.lineTo(f.x + f.len, yy);
+      ctx.stroke();
+    }
+    /* 泡沫：贴着水面细碎白点 */
+    for (const b of this.foam) {
+      b.x += b.sp * dt;
+      if (b.x > this.w + 12) b.x = -8;
+      ctx.globalAlpha = (b.a * (.6 + .4 * Math.sin(this.t * 3 + b.p))) * dim;
+      ctx.fillStyle = '#f4fcff';
+      ctx.beginPath();
+      ctx.arc(b.x, this.surfaceY(b.x) + b.d * 10 - 1, b.r, 0, 6.284);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
   },
   loop() {
     this.raf = requestAnimationFrame(() => this.loop());
@@ -836,7 +924,9 @@ const fx = {
         ctx.beginPath(); ctx.ellipse(it.x, it.y, it.r * 2, it.r * .42, 0, 0, 6.284); ctx.fill();
       }
     } else if (s === 'rain' || s === 'thunder') {
-      const dt = .016, bottom = this.h - 3, dim = s === 'thunder' ? .8 : 1;
+      const dt = .016, dim = s === 'thunder' ? .8 : 1;
+      const wTop = this.h - this.waterH();
+      this.drawWater(ctx, dt, dim);
       const LV = [0, 110, 220, 330, 420], SPL = [0, .18, .26, .34, .46];
       const nDrop = LV[this.rainLv] || 330, splP = SPL[this.rainLv] || .34;
       const cap = Math.round(240 + splP * 320);
@@ -854,9 +944,10 @@ const fx = {
             break;
           }
         }
-        if (it.y > bottom + 26) {
-          if (Math.random() < Math.min(.8, splP * 1.6) && this.splashes.length < cap) {
-            this.splashes.push({ x: it.x, y: bottom, t: 0, life: rnd(.32, .5), r: rnd(.7, 1.25), w: rnd(.85, 1.4) });
+        if (it.y > wTop) {
+          /* 落进窗沿积水：撞出一圈向外散开的水环 */
+          if (Math.random() < Math.min(.9, splP * 1.9) && this.ripples.length < 70) {
+            this.ripples.push({ x: it.x, t: 0, life: rnd(.5, .95), r: rnd(.7, 1.5) });
           }
           it.y = rnd(-this.h * .35, -20); it.x = rnd(-40, this.w + 40);
         }
@@ -888,6 +979,28 @@ const fx = {
         keep.push(sp);
       }
       this.splashes = keep;
+      /* 积水上的涟漪：压扁的椭圆，向外扩散得快、淡得也快 */
+      ctx.strokeStyle = '#eaf7ff';
+      const kp = [];
+      for (const rp of this.ripples) {
+        rp.t += dt;
+        const k = rp.t / rp.life;
+        if (k >= 1) continue;
+        const yy = this.surfaceY(rp.x) + 2.5;
+        ctx.globalAlpha = (1 - k) * .55 * dim;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.ellipse(rp.x, yy, (3 + k * 26) * rp.r, (.8 + k * 3.4) * rp.r, 0, 0, 6.284);
+        ctx.stroke();
+        if (k < .62) {
+          ctx.globalAlpha = (1 - k) * .3 * dim;
+          ctx.beginPath();
+          ctx.ellipse(rp.x, yy, (1.5 + k * 13) * rp.r, (.5 + k * 1.9) * rp.r, 0, 0, 6.284);
+          ctx.stroke();
+        }
+        kp.push(rp);
+      }
+      this.ripples = kp;
       ctx.globalAlpha = 1;
       if (s === 'thunder') {
         if (Math.random() < .0035) this.flash = 1;
@@ -1609,7 +1722,7 @@ export async function mount(root) {
   if (root.dataset.mounted === '1') return;
   root.dataset.mounted = '1';
 
-  const cssHref = new URL('./style.css', import.meta.url).href + '?v=35';
+  const cssHref = new URL('./style.css', import.meta.url).href + '?v=36';
   if (!document.querySelector('link[data-weather-css]')) {
     const link = document.createElement('link');
     link.rel = 'stylesheet';
