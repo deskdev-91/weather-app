@@ -1,10 +1,10 @@
-<#
+﻿<#
   天气 · Weather —— 自动检查 + 自动发布流水线
   用法（必须用 pwsh 7 执行，避免中文路径乱码）：
     pwsh -NoProfile -File .\auto-publish.ps1 -CheckOnly        # 只体检：JS 语法 + HTML 引用 + 编译，不提交
-    pwsh -NoProfile -File .\auto-publish.ps1 -Auto              # 定时任务用：有改动才提交推送；README 出现比已发布更新的版本号才发 Release
-    pwsh -NoProfile -File .\auto-publish.ps1                    # 有改动就提交并推送（不发 Release）
-    pwsh -NoProfile -File .\auto-publish.ps1 -Release            # 提交 + 推送 + 打包 zip + 发 GitHub Release
+    pwsh -NoProfile -File .\auto-publish.ps1 -Auto              # 定时任务用：有改动就提交并推送到 Bitbucket
+    pwsh -NoProfile -File .\auto-publish.ps1                    # 有改动就提交并推送到 Bitbucket
+    pwsh -NoProfile -File .\auto-publish.ps1 -Release            # 同上（GitHub Release 已停用，只推 Bitbucket）
     pwsh -NoProfile -File .\auto-publish.ps1 -Release -Version 1.0.8 -Note "改动说明"
   日志：-Auto 模式会把每一步追加到 build\autopublish.log
   退出码：0 成功/无改动；2 检查失败（需要修）；3 发布环节失败
@@ -22,6 +22,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }
 
 $repo    = $PSScriptRoot
 $zipDir  = Split-Path $repo -Parent
@@ -62,14 +63,42 @@ if (-not $status -and -not $Force) {
 }
 Say "[INFO] 待处理改动：`n$status"
 
+# ---------- 0.5 安静期：60 秒内还有源码在写，说明没改完，本轮先不动 ----------
+if (-not $Force) {
+  $watched = @()
+  foreach ($sub in @('src', 'desktop')) {
+    $p = Join-Path $repo $sub
+    if (Test-Path -LiteralPath $p) { $watched += Get-ChildItem -LiteralPath $p -Recurse -File -ErrorAction SilentlyContinue }
+  }
+  $recent = $watched | Where-Object { $_.LastWriteTime -gt (Get-Date).AddSeconds(-60) -and $_.Extension -in '.js', '.css', '.html', '.cs' }
+  if ($recent) {
+    Say "[SKIP] 源码 60 秒内还在被修改（$(@($recent)[0].Name)），等改完下一轮再动"
+    Pop-Location; exit 0
+  }
+}
+
 # ---------- 1. 静态检查：JS 语法 ----------
 $jsFiles = @(Get-ChildItem (Join-Path $repo 'src\assets') -Filter *.js -File)
 if ($jsFiles.Count -eq 0) { Fail 'src\assets 下没有找到 js 文件' }
-foreach ($f in $jsFiles) {
-  $out = & node --check $f.FullName 2>&1
-  if ($LASTEXITCODE -ne 0) { Fail "JS 语法错误：$($f.Name)`n$out" }
+$node = Get-Command node -ErrorAction SilentlyContinue
+if ($node) {
+  foreach ($f in $jsFiles) {
+    $out = & node --check $f.FullName 2>&1
+    if ($LASTEXITCODE -ne 0) { Fail "JS 语法错误：$($f.Name)`n$out" }
+  }
+  Say "[OK] JS 语法检查通过（$($jsFiles.Count) 个文件）"
+} else {
+  # 本机没装 node：退回括号配对粗检，至少能抓住「改了一半」
+  foreach ($f in $jsFiles) {
+    $txt = Get-Content -LiteralPath $f.FullName -Raw
+    foreach ($pair in @(@('{', '}'), @('(', ')'), @('[', ']'))) {
+      $o = ([regex]::Matches($txt, [regex]::Escape($pair[0]))).Count
+      $c = ([regex]::Matches($txt, [regex]::Escape($pair[1]))).Count
+      if ($o -ne $c) { Fail "$($f.Name) 括号不配对：$($pair[0])=$o $($pair[1])=$c（大概率改了一半）" }
+    }
+  }
+  Say '[OK] 本机没有 node，已改用括号配对粗检并通过'
 }
-Say "[OK] JS 语法检查通过（$($jsFiles.Count) 个文件）"
 
 # ---------- 2. 静态检查：HTML 引用 ----------
 $htmlPath = Join-Path $repo 'src\index.html'
@@ -164,7 +193,7 @@ if (-not $Version) {
   if ($readmeMax -eq [version]'0.0.0') { Fail 'README 里找不到历史版本号，请用 -Version 指定' }
   $Version = "{0}.{1}.{2}" -f $readmeMax.Major, $readmeMax.Minor, ($readmeMax.Build + 1)
 }
-Say "[INFO] 目标版本：v$Version"
+if ($Release -or -not $Auto) { Say "[INFO] 目标版本：v$Version" }
 
 # ---------- 5. README 更新记录 ----------
 if ($Note) {
@@ -177,17 +206,23 @@ if ($Note) {
   }
 }
 
-# ---------- 6. 打包 ----------
-$zipPath = Join-Path $zipDir (& $assetName $Version)
-if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
-Compress-Archive -Path (Join-Path $pkg '*') -DestinationPath $zipPath -CompressionLevel Optimal
-$zipSize = (Get-Item -LiteralPath $zipPath).Length
-Say "[OK] 便携包已生成：$(Split-Path $zipPath -Leaf)（$([math]::Round($zipSize/1KB))KB）"
+# ---------- 6. 打包（只有要发 Release 才打包） ----------
+$zipPath = $null
+$zipSize = 0
+if ($Release) {
+  $zipPath = Join-Path $zipDir (& $assetName $Version)
+  if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+  Compress-Archive -Path (Join-Path $pkg '*') -DestinationPath $zipPath -CompressionLevel Optimal
+  $zipSize = (Get-Item -LiteralPath $zipPath).Length
+  Say "[OK] 便携包已生成：$(Split-Path $zipPath -Leaf)（$([math]::Round($zipSize/1KB))KB）"
+} else {
+  Say '[INFO] 本轮不发 Release，跳过打包'
+}
 
 # ---------- 7. 提交 + 推送 ----------
 $branch = (git rev-parse --abbrev-ref HEAD).Trim()
 git add -A src dist README.md auto-publish.ps1 2>&1 | Out-Null
-$msg = "v$Version" + $(if ($Note) { "：$Note" } else { '' })
+$msg = if ($Release) { "v$Version" + $(if ($Note) { "：$Note" } else { '' }) } else { '自动提交：同步最新源码改动' }
 $cOut = git commit -m $msg 2>&1
 if ($LASTEXITCODE -ne 0 -and (($cOut -join "`n") -notmatch 'nothing to commit')) { Fail "提交失败：`n$($cOut -join "`n")" }
 Say "[OK] 已提交（$branch）：$msg"
@@ -198,13 +233,11 @@ try {
   $credOut = $credIn | git credential fill 2>$null
   $tok = ($credOut | Where-Object { $_ -like 'password=*' }) -replace '^password=', ''
 } catch { }
+void $tok
 
-foreach ($r in @('origin', 'bitbucket')) {
+foreach ($r in @('bitbucket')) {
   if (-not ((git remote) -contains $r)) { continue }
   $pOut = git push $r "HEAD:$branch" 2>&1
-  if ($LASTEXITCODE -ne 0 -and $r -eq 'origin' -and $tok) {
-    $pOut = git push "https://x-access-token:$tok@github.com/$ghRepo.git" "HEAD:$branch" 2>&1
-  }
   if ($LASTEXITCODE -ne 0) { Die "推送到 $r 失败：`n$($pOut -join "`n")" }
   Say "[OK] 已推送到 $r"
 }
@@ -215,6 +248,9 @@ if (-not $Release) {
   Say '[DONE] 已提交推送（未发 Release）'
   Pop-Location; exit 0
 }
+Say '[SKIP] 按当前设置只推送 Bitbucket，不再自动发 GitHub Release'
+Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+Pop-Location; exit 0
 if (-not $tok) { Die '拿不到 GitHub 凭据，无法创建 Release' }
 
 $hdr = @{
