@@ -698,6 +698,7 @@ const fx = {
   canvas: null, ctx: null, w: 0, h: 0, dpr: 1,
   scene: 'clear-day', items: [], splashes: [], surfaces: [], raf: 0, t: 0, flash: 0, rainLv: 3,
   flows: [], foam: [], ripples: [], waterFill: 0, drain: false, drainBtn: null,
+  film: [], drips: [], bubbles: [],
 
   mount() {
     if (this.canvas) return;
@@ -763,7 +764,9 @@ const fx = {
     this.surfaces = [];
     document.querySelectorAll('.card').forEach(el => {
       const b = el.getBoundingClientRect();
-      if (b.width > 60 && b.height > 40) this.surfaces.push({ l: b.left + 3, r: b.right - 3, y: b.top });
+      if (b.width > 60 && b.height > 40) {
+        this.surfaces.push({ l: b.left + 3, r: b.right - 3, y: b.top, b: b.bottom });
+      }
     });
   },
   set(scene, lv) {
@@ -834,21 +837,31 @@ const fx = {
       });
     }
     this.foam = [];
-    for (let i = 0; i < 60; i++) {
-      this.foam.push({ x: rnd(0, this.w), d: rnd(0, .2), r: rnd(.5, 1.8), sp: rnd(5, 34), p: rnd(0, 6.28), a: rnd(.3, .8) });
+    for (let i = 0; i < 40; i++) {
+      this.foam.push({ x: rnd(0, this.w), d: rnd(-.3, .14), r: rnd(.3, 1.15), sp: rnd(5, 34), p: rnd(0, 6.28), a: rnd(.12, .4) });
     }
     this.ripples = [];
+    this.film = [];
+    this.drips = [];
+    this.bubbles = [];
+    for (let i = 0; i < 46; i++) {
+      this.bubbles.push({
+        x: rnd(0, this.w), y: rnd(this.h * .25, this.h),
+        r: rnd(.8, 2.4), sp: rnd(8, 26), a: rnd(.18, .5), p: rnd(0, 6.28),
+      });
+    }
   },
-  waterH() { return (16 + this.rainLv * 9) * this.waterFill; },
+  /* 积水不再只贴在窗沿：默认一路涨，涨到底就淹满整个窗口（waterFill 0→1 = 空→满屏） */
+  waterH() { return this.waterFill * (this.h + 26); },
   drainX() { return this.w * .5; },
   surfaceY(x) {
     const wh = this.waterH();
     if (wh < .5) return this.h;
-    const amp = (1 + this.rainLv * .3) * (.3 + .7 * this.waterFill), b = this.h - wh;
+    const amp = (1 + this.rainLv * .45) * (.5 + .8 * this.waterFill), b = this.h - wh;
     let y = b
-      + Math.sin(x * .0165 + this.t * 1.75) * 2.4 * amp
-      + Math.sin(x * .043 - this.t * 2.5) * 1.2 * amp
-      + Math.sin(x * .0072 + this.t * .85) * 1.7 * amp;
+      + Math.sin(x * .0165 + this.t * 1.75) * 3.6 * amp
+      + Math.sin(x * .043 - this.t * 2.5) * 1.8 * amp
+      + Math.sin(x * .0072 + this.t * .85) * 2.6 * amp;
     /* 放水口开着时，水面在口子上凹下去一截（漏斗） */
     if (this.drain && this.waterFill > .03) {
       const d = (x - this.drainX()) / 62;
@@ -860,36 +873,76 @@ const fx = {
   drawWater(ctx, dt, dim) {
     if (this.waterFill < .012) return;
     const wh = this.waterH(), base = this.h - wh, al = Math.min(1, this.waterFill * 2.4);
+    /* 淹得越深，水色越沉：浅的时候水底反光发亮，深了整体压成暗蓝，卡片像沉在水下 */
+    const deepK = clamp(wh / Math.max(1, this.h), 0, 1);
     ctx.beginPath();
     ctx.moveTo(0, this.h);
     for (let x = 0; x <= this.w + 10; x += 10) ctx.lineTo(x, this.surfaceY(x));
     ctx.lineTo(this.w, this.h);
     ctx.closePath();
-    /* 先压一层暗水底，保证水面在亮卡片前也能立住 */
-    ctx.fillStyle = 'rgba(7,20,30,' + (.34 * dim * al).toFixed(3) + ')';
+    /* 先压一层暗水底：水永远比背景沉，卡片沉进去才像"在水里"而不是蒙一层雾 */
+    ctx.fillStyle = 'rgba(4,14,26,' + ((.28 + .16 * deepK) * dim * al).toFixed(3) + ')';
     ctx.fill();
     const g = ctx.createLinearGradient(0, base - 6, 0, this.h);
-    g.addColorStop(0, 'rgba(132,196,232,' + (.3 * dim * al).toFixed(3) + ')');
-    g.addColorStop(.45, 'rgba(92,150,188,' + (.2 * dim * al).toFixed(3) + ')');
-    g.addColorStop(1, 'rgba(212,242,255,' + (.32 * dim * al).toFixed(3) + ')');
+    g.addColorStop(0, 'rgba(34,96,140,' + (.26 * dim * al).toFixed(3) + ')');
+    g.addColorStop(.45, 'rgba(16,54,90,' + (.22 * dim * al).toFixed(3) + ')');
+    g.addColorStop(1, 'rgba(0,22,42,' + (.26 * dim * al).toFixed(3) + ')');
     ctx.fillStyle = g;
     ctx.fill();
 
-    /* 水面亮线（随波形起伏）+ 下方一条淡反光 */
+    /* 淹深了要有"在水下"的实感：水面透下来的光柱 + 从水底往上飘的气泡 */
+    if (deepK > .22) {
+      const kk = clamp((deepK - .22) / .55, 0, 1);
+      /* 折射下来的光柱：竖着几条，慢慢摆，边缘用几层叠画糊开，越往深处越淡 */
+      for (let i = 0; i < 6; i++) {
+        const x0 = this.w * ((i + .5) / 6) + Math.sin(this.t * .28 + i * 1.7) * 46;
+        const w0 = 52 + 26 * Math.sin(this.t * .37 + i * 2.1);
+        const yTop = base + 10;
+        for (const lay of [[1, .014], [.78, .018], [.55, .022], [.32, .026]]) {
+          const vg = ctx.createLinearGradient(0, yTop, 0, this.h);
+          vg.addColorStop(0, 'rgba(200,236,255,' + (lay[1] * kk * dim).toFixed(3) + ')');
+          vg.addColorStop(.55, 'rgba(200,236,255,' + (lay[1] * .55 * kk * dim).toFixed(3) + ')');
+          vg.addColorStop(1, 'rgba(200,236,255,0)');
+          ctx.fillStyle = vg;
+          ctx.fillRect(x0 - w0 * lay[0], yTop, w0 * 2 * lay[0], this.h - yTop);
+        }
+      }
+      ctx.strokeStyle = 'rgba(238,250,255,1)';
+      ctx.lineWidth = .9;
+      for (const b of this.bubbles) {
+        b.y -= b.sp * dt * (1 + this.rainLv * .06);
+        if (b.y < base + 8) { b.y = this.h - rnd(2, 26); b.x = rnd(0, this.w); }
+        ctx.globalAlpha = b.a * kk * dim;
+        ctx.beginPath();
+        ctx.arc(b.x + Math.sin(this.t * 1.5 + b.p) * 3, b.y, b.r, 0, 6.284);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    /* 水面：贴一层柔光（像水面上反的天光），再叠几条随波走的淡亮带，最后才是一道细高光——不要一根硬线 */
+    const surfAl = al * dim;
+    ctx.save();
     ctx.beginPath();
-    for (let x = 0; x <= this.w + 10; x += 10) {
+    ctx.moveTo(0, this.h);
+    for (let x = 0; x <= this.w + 10; x += 8) ctx.lineTo(x, this.surfaceY(x));
+    ctx.lineTo(this.w, this.h);
+    ctx.closePath();
+    ctx.clip();
+    const soft = ctx.createLinearGradient(0, base - 10, 0, base + 56);
+    soft.addColorStop(0, 'rgba(222,243,255,' + (.15 * surfAl).toFixed(3) + ')');
+    soft.addColorStop(.3, 'rgba(200,232,255,' + (.06 * surfAl).toFixed(3) + ')');
+    soft.addColorStop(1, 'rgba(200,232,255,0)');
+    ctx.fillStyle = soft;
+    ctx.fillRect(0, base - 12, this.w, 72);
+    ctx.restore();
+    /* 水面那道细高光：压淡一点，只在水线最高处亮 */
+    ctx.beginPath();
+    for (let x = 0; x <= this.w + 10; x += 8) {
       const y = this.surfaceY(x);
       if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
-    ctx.strokeStyle = 'rgba(232,248,255,' + (.72 * dim * al).toFixed(3) + ')';
-    ctx.lineWidth = 1.3;
-    ctx.stroke();
-    ctx.beginPath();
-    for (let x = 0; x <= this.w + 10; x += 10) {
-      const y = this.surfaceY(x) + 3.5;
-      if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-    }
-    ctx.strokeStyle = 'rgba(214,240,255,' + (.24 * dim * al).toFixed(3) + ')';
+    ctx.strokeStyle = 'rgba(238,250,255,' + (.46 * surfAl).toFixed(3) + ')';
     ctx.lineWidth = 1;
     ctx.stroke();
 
@@ -923,15 +976,111 @@ const fx = {
     }
     ctx.globalAlpha = 1;
   },
+  /* 卡片上的水膜：雨点打在卡面上，水顺着卡面往下流，流到卡底变成水珠滴下去，落进水面再溅开 */
+  spawnFilm(si, x) {
+    const sf = this.surfaces[si];
+    if (!sf || this.film.length > 200) return;
+    this.film.push({
+      si,
+      x: clamp(x, sf.l + 3, sf.r - 3), y: sf.y - rnd(0, 6),
+      len: rnd(12, 44), sp: rnd(60, 170) * (.75 + this.rainLv * .1),
+      w: rnd(1.2, 2.6), a: rnd(.34, .68),
+    });
+  },
+  drawFilm(ctx, dt, dim) {
+    const surf = this.surfaces;
+    /* 每张卡片持续接雨：雨越大，卡面上的水流越多 */
+    const p = (.35 + this.rainLv * .85) * dt;
+    for (let i = 0; i < surf.length; i++) {
+      if (Math.random() < p) this.spawnFilm(i, rnd(surf[i].l, surf[i].r));
+      if (Math.random() < p * .55) this.spawnFilm(i, rnd(surf[i].l, surf[i].r));
+    }
+
+    /* 卡片被打湿的一层薄膜：整张卡泛一点水光，上沿挂一道亮边 */
+    for (const sf of surf) {
+      const g = ctx.createLinearGradient(0, sf.y, 0, sf.b);
+      g.addColorStop(0, 'rgba(186,226,248,' + (.06 * dim).toFixed(3) + ')');
+      g.addColorStop(.45, 'rgba(160,206,236,' + (.025 * dim).toFixed(3) + ')');
+      g.addColorStop(1, 'rgba(140,196,232,' + (.05 * dim).toFixed(3) + ')');
+      ctx.fillStyle = g;
+      ctx.fillRect(sf.l, sf.y, sf.r - sf.l, sf.b - sf.y);
+      ctx.strokeStyle = 'rgba(236,250,255,' + (.2 * dim).toFixed(3) + ')';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(sf.l, sf.y + .5);
+      ctx.lineTo(sf.r, sf.y + .5);
+      ctx.stroke();
+    }
+
+    /* 卡面上的水流：一条带亮珠的水线，边走边微微摆 */
+    const keep = [];
+    for (const f of this.film) {
+      const sf = surf[f.si];
+      if (!sf) continue;
+      f.y += f.sp * dt;
+      if (f.y - f.len > sf.b) {
+        if (this.drips.length < 90) {
+          this.drips.push({ x: f.x, y: sf.b, vy: rnd(18, 55), r: rnd(.85, 1.8), a: clamp(f.a * 1.45, .2, .7) });
+        }
+        continue;
+      }
+      const wob = Math.sin(this.t * 3.1 + f.x * .06) * .8;
+      ctx.lineCap = 'round';
+      ctx.lineWidth = f.w;
+      /* 尾巴透明、头部最亮，中间微微弯一下——像水真的贴着卡面往下爬 */
+      const gy0 = f.y - f.len, gy1 = f.y;
+      const lg = ctx.createLinearGradient(0, gy0, 0, gy1);
+      lg.addColorStop(0, 'rgba(226,245,255,0)');
+      lg.addColorStop(.5, 'rgba(226,245,255,' + (f.a * .55 * dim).toFixed(3) + ')');
+      lg.addColorStop(1, 'rgba(242,252,255,' + (f.a * dim).toFixed(3) + ')');
+      ctx.strokeStyle = lg;
+      ctx.globalAlpha = 1;
+      ctx.beginPath();
+      ctx.moveTo(f.x + wob, gy0);
+      ctx.quadraticCurveTo(f.x + wob * .85, (gy0 + gy1) / 2, f.x + wob * .3, gy1);
+      ctx.stroke();
+      /* 水线头上一颗亮珠 */
+      ctx.globalAlpha = Math.min(1, f.a * 1.7) * dim;
+      ctx.fillStyle = '#f4fcff';
+      ctx.beginPath();
+      ctx.arc(f.x + wob * .35, f.y, f.w * .9, 0, 6.284);
+      ctx.fill();
+      keep.push(f);
+    }
+    this.film = keep;
+
+    /* 从卡底滴下去的水珠：落到水面就溅开一圈涟漪 */
+    const dk = [];
+    for (const d of this.drips) {
+      d.vy += 640 * dt;
+      d.y += d.vy * dt;
+      if (d.y >= this.surfaceY(d.x)) {
+        if (this.waterFill > .04 && this.ripples.length < 90 && Math.random() < .55) {
+          this.ripples.push({ x: d.x, t: 0, life: rnd(.4, .8), r: rnd(.4, .8) });
+        }
+        continue;
+      }
+      ctx.globalAlpha = d.a * dim;
+      ctx.fillStyle = '#eefaff';
+      ctx.beginPath();
+      ctx.arc(d.x, d.y, d.r, 0, 6.284);
+      ctx.fill();
+      dk.push(d);
+    }
+    this.drips = dk;
+    ctx.globalAlpha = 1;
+  },
   /* 窗沿放水口：边框上开一个口子；开水时水往下泄，泄进底边口子里就没了 */
   drawDrain(ctx, dt, dim) {
     const dx = this.drainX(), open = this.drain && this.waterFill > .02;
-    const surf = this.surfaceY(dx) + 1, H = Math.max(14, this.h - surf);
+    const surf = this.surfaceY(dx) + 1;
+    /* 水面淹得很深时口子已经在水下，水帘只贴着口子往下走一小段，不再拉一整根到水面 */
+    const top = Math.max(surf, this.h - 260), H = Math.max(14, this.h - top);
     ctx.globalAlpha = 1;
 
     if (open) {
       /* 泄下去的水帘：越往下越散，最后一段淡出 */
-      const g = ctx.createLinearGradient(0, surf, 0, this.h);
+      const g = ctx.createLinearGradient(0, top, 0, this.h);
       g.addColorStop(0, 'rgba(208,240,255,' + (.62 * dim).toFixed(3) + ')');
       g.addColorStop(.42, 'rgba(158,212,240,' + (.42 * dim).toFixed(3) + ')');
       g.addColorStop(.78, 'rgba(126,182,216,' + (.2 * dim).toFixed(3) + ')');
@@ -942,10 +1091,10 @@ const fx = {
         const w0 = 21 * pw[0], w1 = 27 * pw[0];
         ctx.globalAlpha = pw[1];
         ctx.beginPath();
-        ctx.moveTo(dx - w0, surf);
-        ctx.quadraticCurveTo(dx - w0 * .62, surf + H * .5, dx - w1, this.h);
+        ctx.moveTo(dx - w0, top);
+        ctx.quadraticCurveTo(dx - w0 * .62, top + H * .5, dx - w1, this.h);
         ctx.lineTo(dx + w1, this.h);
-        ctx.quadraticCurveTo(dx + w0 * .62, surf + H * .5, dx + w0, surf);
+        ctx.quadraticCurveTo(dx + w0 * .62, top + H * .5, dx + w0, top);
         ctx.closePath();
         ctx.fill();
       }
@@ -954,7 +1103,7 @@ const fx = {
       /* 快速下滑的水线 */
       for (let i = 0; i < 7; i++) {
         const ph = ((this.t * 2.4 + i * .143) % 1);
-        const y0 = surf + ph * H;
+        const y0 = top + ph * H;
         const xx = dx + Math.sin(i * 2.31) * (5 + ph * 20);
         const len = 10 + ph * 26;
         ctx.globalAlpha = (1 - ph) * .55 * dim;
@@ -968,7 +1117,7 @@ const fx = {
       /* 飞散下落的水珠：越落越淡 */
       for (let i = 0; i < 10; i++) {
         const ph = ((this.t * 1.9 + i * .173) % 1);
-        const yy = surf + ph * H;
+        const yy = top + ph * H;
         const xx = dx + Math.sin(i * 1.73 + this.t * 1.1) * (9 + ph * 22);
         const r = 2 - ph * 1.5;
         if (r <= .3) continue;
@@ -1079,13 +1228,17 @@ const fx = {
       const dtr = this.lastT ? Math.min(.06, (nowT - this.lastT) / 1000) : .016;
       this.lastT = nowT;
       const tgt = this.drain ? 0 : 1;
-      const rate = this.drain ? .3 : (.03 + this.rainLv * .008);
+      /* 默认就是"一直积水"，涨得快慢完全跟着雨强走：
+         小雨约 3 分钟涨满，中雨约 1 分半，大雨约 50 秒，暴雨·雷暴约 30 秒 */
+      const RISE = [0, .0056, .0112, .02, .033];
+      const rate = this.drain ? .3 : (RISE[this.rainLv] || .0112);
       if (this.waterFill !== tgt) {
         this.waterFill = this.waterFill < tgt
           ? Math.min(tgt, this.waterFill + rate * dtr)
           : Math.max(tgt, this.waterFill - rate * dtr);
       }
       this.drawWater(ctx, dt, dim);
+      this.drawFilm(ctx, dt, dim);
       const LV = [0, 110, 220, 330, 420], SPL = [0, .18, .26, .34, .46];
       const nDrop = LV[this.rainLv] || 330, splP = SPL[this.rainLv] || .34;
       const cap = Math.round(240 + splP * 320);
@@ -1093,17 +1246,27 @@ const fx = {
       for (let di = 0; di < nDrop; di++) {
         const it = this.items[di];
         const prevY = it.y;
-        it.y += it.sp * dt; it.x -= it.sp * .16 * dt;
-        /* 落在卡片上沿：溅开一小簇水花 */
-        for (const sf of this.surfaces) {
+        const drowned = this.waterFill > .965;   /* 整屏都淹了：雨丝沉进水里，速度放慢 */
+        it.y += it.sp * dt * (drowned ? .34 : 1); it.x -= it.sp * .16 * dt * (drowned ? .34 : 1);
+        /* 落在卡片上沿：溅开一小簇水花，并顺着卡面开始往下流 */
+        for (let si = 0; si < this.surfaces.length; si++) {
+          const sf = this.surfaces[si];
           if (prevY < sf.y && it.y >= sf.y && it.x >= sf.l && it.x <= sf.r) {
             if (Math.random() < splP && this.splashes.length < cap) {
               this.splashes.push({ x: it.x, y: sf.y + rnd(2, 7), t: 0, life: rnd(.28, .46), r: rnd(.6, 1.35), w: rnd(.75, 1.4) });
             }
+            if (Math.random() < .55) this.spawnFilm(si, it.x);
             break;
           }
         }
         if (it.y > this.surfaceY(it.x)) {
+          /* 整屏都是水的时候没有"空气"可落：雨丝改成水里下沉的水流，落到窗底再回收 */
+          if (drowned) {
+            if (it.y > this.h + it.l) { it.y = rnd(-60, -10); it.x = rnd(-40, this.w + 40); }
+            ctx.globalAlpha = it.a * .5 * dim;
+            ctx.beginPath(); ctx.moveTo(it.x, it.y); ctx.lineTo(it.x + it.l * .18, it.y + it.l); ctx.stroke();
+            continue;
+          }
           /* 落进窗沿积水：撞出一圈向外散开的水环；没积水就直接在底边溅一下 */
           if (this.waterFill > .06) {
             if (Math.random() < Math.min(.9, splP * 1.9) && this.ripples.length < 70) {
