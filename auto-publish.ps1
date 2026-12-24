@@ -143,7 +143,7 @@ $branch = (git rev-parse --abbrev-ref HEAD).Trim()
 git add -A src dist README.md auto-publish.ps1 2>&1 | Out-Null
 $msg = "v$Version" + $(if ($Note) { "：$Note" } else { '' })
 $cOut = git commit -m $msg 2>&1
-if ($LASTEXITCODE -ne 0 -and ($cOut -notmatch 'nothing to commit')) { Fail "提交失败：`n$($cOut -join "`n")" }
+if ($LASTEXITCODE -ne 0 -and (($cOut -join "`n") -notmatch 'nothing to commit')) { Fail "提交失败：`n$($cOut -join "`n")" }
 Say "[OK] 已提交（$branch）：$msg"
 
 $tok = ''
