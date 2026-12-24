@@ -697,7 +697,7 @@ async function fetchAll(city) {
 const fx = {
   canvas: null, ctx: null, w: 0, h: 0, dpr: 1,
   scene: 'clear-day', items: [], splashes: [], surfaces: [], raf: 0, t: 0, flash: 0, rainLv: 3,
-  flows: [], foam: [], ripples: [],
+  flows: [], foam: [], ripples: [], waterFill: 0, drain: false, drainBtn: null,
 
   mount() {
     if (this.canvas) return;
@@ -714,6 +714,40 @@ const fx = {
     this.build();
     this.layer();
     this.loop();
+    this.mountDrain();
+  },
+  /* 窗沿放水口：用户可以自己开/关，开时积水排空 */
+  mountDrain() {
+    if (this.drainBtn) return;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'drainctl';
+    b.title = '开 / 关 窗沿放水口';
+    b.innerHTML = '<span class="dot"></span><span class="lab">放水口</span><span class="st">关</span>';
+    b.addEventListener('click', () => this.setDrain(!this.drain));
+    document.body.appendChild(b);
+    this.drainBtn = b;
+    try { this.drain = localStorage.getItem('weather.app.drain') === '1'; } catch (e) { this.drain = false; }
+    const u = new URLSearchParams(location.search);
+    if (u.get('drain') === '1') this.drain = true;          /* 调试：?drain=1 直接放开 */
+    const f0 = u.get('fill');                               /* 调试：?fill=0.6 预设水位 */
+    if (f0 != null) {
+      this.fillPreset = clamp(+f0 || 0, 0, 1);
+      this.waterFill = this.fillPreset;
+    }
+    this.syncDrain();
+  },
+  setDrain(on) {
+    this.drain = !!on;
+    try { localStorage.setItem('weather.app.drain', this.drain ? '1' : '0'); } catch (e) { void e; }
+    this.syncDrain();
+  },
+  syncDrain() {
+    const b = this.drainBtn;
+    if (!b) return;
+    b.classList.toggle('on', this.drain);
+    const st = b.querySelector('.st');
+    if (st) st.textContent = this.drain ? '开' : '关';
   },
   resize() {
     if (!this.canvas) return;
@@ -744,6 +778,7 @@ const fx = {
     if (!this.canvas) return;
     const above = this.scene === 'rain' || this.scene === 'thunder';
     this.canvas.style.zIndex = above ? '4' : '-1';
+    if (this.drainBtn) this.drainBtn.style.display = above ? 'flex' : 'none';
   },
   build() {
     const s = this.scene, n = {};
@@ -765,6 +800,7 @@ const fx = {
       }
     } else if (s === 'rain' || s === 'thunder') {
       this.splashes = [];
+      this.waterFill = this.fillPreset != null ? this.fillPreset : 0;   /* 每次进雨天，积水从空开始慢慢涨 */
       /* 四档雨强：0–109 小雨 / 110–219 中雨 / 220–329 大雨 / 330–419 暴雨 */
       const bands = [
         { n: 110, l: [10, 20], sp: [460, 720], a: [.12, .28] },
@@ -803,29 +839,39 @@ const fx = {
     }
     this.ripples = [];
   },
-  waterH() { return 16 + this.rainLv * 9; },
+  waterH() { return (16 + this.rainLv * 9) * this.waterFill; },
+  drainX() { return this.w * .5; },
   surfaceY(x) {
-    const amp = 1 + this.rainLv * .3, b = this.h - this.waterH();
-    return b
+    const wh = this.waterH();
+    if (wh < .5) return this.h;
+    const amp = (1 + this.rainLv * .3) * (.3 + .7 * this.waterFill), b = this.h - wh;
+    let y = b
       + Math.sin(x * .0165 + this.t * 1.75) * 2.4 * amp
       + Math.sin(x * .043 - this.t * 2.5) * 1.2 * amp
       + Math.sin(x * .0072 + this.t * .85) * 1.7 * amp;
+    /* 放水口开着时，水面在口子上凹下去一截（漏斗） */
+    if (this.drain && this.waterFill > .03) {
+      const d = (x - this.drainX()) / 62;
+      y += Math.min(wh * .8, 15 * this.waterFill) * Math.exp(-d * d);
+    }
+    return y;
   },
   /* 底部流水层：压暗水底 + 水体渐变 + 起伏水面亮线 + 流动高光条 + 泡沫 */
   drawWater(ctx, dt, dim) {
-    const wh = this.waterH(), base = this.h - wh;
+    if (this.waterFill < .012) return;
+    const wh = this.waterH(), base = this.h - wh, al = Math.min(1, this.waterFill * 2.4);
     ctx.beginPath();
     ctx.moveTo(0, this.h);
     for (let x = 0; x <= this.w + 10; x += 10) ctx.lineTo(x, this.surfaceY(x));
     ctx.lineTo(this.w, this.h);
     ctx.closePath();
     /* 先压一层暗水底，保证水面在亮卡片前也能立住 */
-    ctx.fillStyle = 'rgba(7,20,30,' + (.34 * dim).toFixed(3) + ')';
+    ctx.fillStyle = 'rgba(7,20,30,' + (.34 * dim * al).toFixed(3) + ')';
     ctx.fill();
     const g = ctx.createLinearGradient(0, base - 6, 0, this.h);
-    g.addColorStop(0, 'rgba(132,196,232,' + (.3 * dim).toFixed(3) + ')');
-    g.addColorStop(.45, 'rgba(92,150,188,' + (.2 * dim).toFixed(3) + ')');
-    g.addColorStop(1, 'rgba(212,242,255,' + (.32 * dim).toFixed(3) + ')');
+    g.addColorStop(0, 'rgba(132,196,232,' + (.3 * dim * al).toFixed(3) + ')');
+    g.addColorStop(.45, 'rgba(92,150,188,' + (.2 * dim * al).toFixed(3) + ')');
+    g.addColorStop(1, 'rgba(212,242,255,' + (.32 * dim * al).toFixed(3) + ')');
     ctx.fillStyle = g;
     ctx.fill();
 
@@ -835,7 +881,7 @@ const fx = {
       const y = this.surfaceY(x);
       if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
-    ctx.strokeStyle = 'rgba(232,248,255,' + (.72 * dim).toFixed(3) + ')';
+    ctx.strokeStyle = 'rgba(232,248,255,' + (.72 * dim * al).toFixed(3) + ')';
     ctx.lineWidth = 1.3;
     ctx.stroke();
     ctx.beginPath();
@@ -843,17 +889,20 @@ const fx = {
       const y = this.surfaceY(x) + 3.5;
       if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
-    ctx.strokeStyle = 'rgba(214,240,255,' + (.24 * dim).toFixed(3) + ')';
+    ctx.strokeStyle = 'rgba(214,240,255,' + (.24 * dim * al).toFixed(3) + ')';
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    /* 水中流动的高光条 */
+    /* 水中的高光条：平时顺水流漂，放水时全部朝口子方向流 */
     ctx.lineCap = 'round';
+    const dx = this.drainX();
     for (const f of this.flows) {
-      f.x += f.sp * dt * (1 + this.rainLv * .12);
+      const spd = Math.abs(f.sp) * dt * (1 + this.rainLv * .12) * (this.drain ? 1.5 : 1);
+      const dir = this.drain ? (dx > f.x ? 1 : -1) : (f.sp > 0 ? 1 : -1);
+      f.x += spd * dir;
       if (f.x - f.len > this.w + 60) f.x = -f.len - 20;
       if (f.x + f.len < -60) f.x = this.w + f.len + 20;
-      ctx.globalAlpha = f.a * dim;
+      ctx.globalAlpha = f.a * dim * al;
       ctx.strokeStyle = '#e3f5ff';
       ctx.lineWidth = f.w;
       const yy = base + 2 + f.d * (wh - 5);
@@ -866,11 +915,75 @@ const fx = {
     for (const b of this.foam) {
       b.x += b.sp * dt;
       if (b.x > this.w + 12) b.x = -8;
-      ctx.globalAlpha = (b.a * (.6 + .4 * Math.sin(this.t * 3 + b.p))) * dim;
+      ctx.globalAlpha = (b.a * (.6 + .4 * Math.sin(this.t * 3 + b.p))) * dim * al;
       ctx.fillStyle = '#f4fcff';
       ctx.beginPath();
       ctx.arc(b.x, this.surfaceY(b.x) + b.d * 10 - 1, b.r, 0, 6.284);
       ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  },
+  /* 窗沿放水口：暗槽 + 格栅；开着且水没排完时，水从口子往下灌走 */
+  drawDrain(ctx, dt, dim) {
+    const dx = this.drainX(), hw = 46, hy = this.h - 22;
+    ctx.globalAlpha = 1;
+    ctx.beginPath();
+    ctx.moveTo(dx - hw, this.h);
+    ctx.lineTo(dx - hw, hy + 6);
+    ctx.quadraticCurveTo(dx - hw, hy, dx - hw + 7, hy);
+    ctx.lineTo(dx + hw - 7, hy);
+    ctx.quadraticCurveTo(dx + hw, hy, dx + hw, hy + 6);
+    ctx.lineTo(dx + hw, this.h);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(3,11,17,' + (.78 * dim).toFixed(3) + ')';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(158,204,232,' + (.4 * dim).toFixed(3) + ')';
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+    /* 格栅 */
+    ctx.strokeStyle = 'rgba(146,192,220,' + (.26 * dim).toFixed(3) + ')';
+    ctx.lineWidth = 1.7;
+    for (let i = -3; i <= 3; i++) {
+      ctx.beginPath();
+      ctx.moveTo(dx + i * 11, hy + 2);
+      ctx.lineTo(dx + i * 11, this.h);
+      ctx.stroke();
+    }
+    if (!this.drain || this.waterFill < .02) return;
+    /* 往下灌的水柱 */
+    const surf = this.surfaceY(dx) + 2;
+    const g = ctx.createLinearGradient(0, surf, 0, this.h);
+    g.addColorStop(0, 'rgba(198,234,252,' + (.5 * dim).toFixed(3) + ')');
+    g.addColorStop(.7, 'rgba(140,196,228,' + (.3 * dim).toFixed(3) + ')');
+    g.addColorStop(1, 'rgba(90,146,180,' + (.16 * dim).toFixed(3) + ')');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(dx - 20, surf);
+    ctx.quadraticCurveTo(dx - 13, (surf + this.h) / 2, dx - 10, this.h);
+    ctx.lineTo(dx + 10, this.h);
+    ctx.quadraticCurveTo(dx + 13, (surf + this.h) / 2, dx + 20, surf);
+    ctx.closePath();
+    ctx.fill();
+    /* 顺着水柱滑落的高光 */
+    for (let i = 0; i < 4; i++) {
+      const ph = ((this.t * 1.6 + i * .27) % 1);
+      const yy = surf + ph * (this.h - surf);
+      const w = 12 - ph * 5;
+      ctx.globalAlpha = (1 - ph) * .5 * dim;
+      ctx.fillStyle = '#eaf8ff';
+      ctx.beginPath();
+      ctx.ellipse(dx + Math.sin(ph * 7 + i) * 4, yy, w * .7, 1.5, 0, 0, 6.284);
+      ctx.fill();
+    }
+    /* 槽口的抽水旋纹：一圈圈被吸进去 */
+    for (let i = 0; i < 3; i++) {
+      const ph = ((this.t * .9 + i / 3) % 1);
+      ctx.globalAlpha = (1 - ph) * .45 * dim;
+      ctx.strokeStyle = '#dff4ff';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.ellipse(dx, this.h - 6, 10 + ph * 34, (10 + ph * 34) * .16, 0, 0, 6.284);
+      ctx.stroke();
     }
     ctx.globalAlpha = 1;
   },
@@ -925,7 +1038,17 @@ const fx = {
       }
     } else if (s === 'rain' || s === 'thunder') {
       const dt = .016, dim = s === 'thunder' ? .8 : 1;
-      const wTop = this.h - this.waterH();
+      /* 积水水位：口子关着就慢慢涨，开着就排空（用真实时间，掉帧也不影响涨落快慢） */
+      const nowT = performance.now();
+      const dtr = this.lastT ? Math.min(.06, (nowT - this.lastT) / 1000) : .016;
+      this.lastT = nowT;
+      const tgt = this.drain ? 0 : 1;
+      const rate = this.drain ? .3 : (.03 + this.rainLv * .008);
+      if (this.waterFill !== tgt) {
+        this.waterFill = this.waterFill < tgt
+          ? Math.min(tgt, this.waterFill + rate * dtr)
+          : Math.max(tgt, this.waterFill - rate * dtr);
+      }
       this.drawWater(ctx, dt, dim);
       const LV = [0, 110, 220, 330, 420], SPL = [0, .18, .26, .34, .46];
       const nDrop = LV[this.rainLv] || 330, splP = SPL[this.rainLv] || .34;
@@ -944,10 +1067,14 @@ const fx = {
             break;
           }
         }
-        if (it.y > wTop) {
-          /* 落进窗沿积水：撞出一圈向外散开的水环 */
-          if (Math.random() < Math.min(.9, splP * 1.9) && this.ripples.length < 70) {
-            this.ripples.push({ x: it.x, t: 0, life: rnd(.5, .95), r: rnd(.7, 1.5) });
+        if (it.y > this.surfaceY(it.x)) {
+          /* 落进窗沿积水：撞出一圈向外散开的水环；没积水就直接在底边溅一下 */
+          if (this.waterFill > .06) {
+            if (Math.random() < Math.min(.9, splP * 1.9) && this.ripples.length < 70) {
+              this.ripples.push({ x: it.x, t: 0, life: rnd(.5, .95), r: rnd(.7, 1.5) });
+            }
+          } else if (Math.random() < Math.min(.7, splP * 1.2) && this.splashes.length < cap) {
+            this.splashes.push({ x: it.x, y: this.h - 2, t: 0, life: rnd(.28, .44), r: rnd(.6, 1.1), w: rnd(.8, 1.3) });
           }
           it.y = rnd(-this.h * .35, -20); it.x = rnd(-40, this.w + 40);
         }
@@ -979,6 +1106,7 @@ const fx = {
         keep.push(sp);
       }
       this.splashes = keep;
+      this.drawDrain(ctx, dt, dim);
       /* 积水上的涟漪：压扁的椭圆，向外扩散得快、淡得也快 */
       ctx.strokeStyle = '#eaf7ff';
       const kp = [];
@@ -1722,7 +1850,7 @@ export async function mount(root) {
   if (root.dataset.mounted === '1') return;
   root.dataset.mounted = '1';
 
-  const cssHref = new URL('./style.css', import.meta.url).href + '?v=36';
+  const cssHref = new URL('./style.css', import.meta.url).href + '?v=41';
   if (!document.querySelector('link[data-weather-css]')) {
     const link = document.createElement('link');
     link.rel = 'stylesheet';

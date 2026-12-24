@@ -1,4 +1,4 @@
-import { mount } from './app.js?v=36';
+import { mount } from './app.js?v=41';
 
 function boot() {
   mount(document.getElementById('app')).catch((e) => {

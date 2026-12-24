@@ -28,6 +28,8 @@ namespace WeatherApp
                 else if (a.StartsWith("--ui=")) q += "&ui=" + a.Substring(5);
                 else if (a.StartsWith("--theme=")) q += "&theme=" + a.Substring(8);
                 else if (a.StartsWith("--lv=")) q += "&lv=" + a.Substring(5);
+                else if (a.StartsWith("--drain=")) q += "&drain=" + a.Substring(8);
+                else if (a.StartsWith("--fill=")) q += "&fill=" + a.Substring(7);
             }
             return q.Length == 0 ? "" : "?x=1" + q;
         }
