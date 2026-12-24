@@ -12,7 +12,7 @@ body {
   background: var(--bg1);
   -webkit-font-smoothing: antialiased;
   overflow-x: hidden;
-  transition: color .5s ease, background .8s ease;
+  transition: color .18s ease, background .22s ease;
 }
 
 /* ---------------- 主题变量 ---------------- */
@@ -125,7 +125,7 @@ body {
     radial-gradient(1200px 620px at 78% -8%, var(--bg3) 0%, transparent 62%),
     radial-gradient(900px 700px at 8% 108%, var(--bg2) 0%, transparent 58%),
     linear-gradient(168deg, var(--bg1) 0%, var(--bg2) 58%, var(--bg1) 100%);
-  transition: background .9s ease;
+  transition: background .22s ease;
 }
 #bg::after {
   content: "";
@@ -135,13 +135,24 @@ body {
 }
 #fx { position: fixed; inset: 0; z-index: 4; pointer-events: none; }
 
+/* 雨天：背景上暗下也暗，只在顶部留一点天光，避免下半屏被洗白 */
+[data-theme="rain"] #bg {
+  background:
+    radial-gradient(1100px 560px at 74% -12%, #3d6076 0%, transparent 60%),
+    radial-gradient(760px 420px at 10% -6%, #26455a 0%, transparent 58%),
+    linear-gradient(180deg, #122734 0%, #1b3947 44%, #142c3a 100%);
+}
+[data-theme="rain"] #bg::after {
+  background: radial-gradient(1100px 640px at 50% 118%, rgba(0, 0, 0, .42), transparent 74%);
+}
+
 /* ---------------- 外壳 ---------------- */
 .app {
   max-width: 1220px; margin: 0 auto;
   padding: 30px 44px 48px;
   display: flex; flex-direction: column; gap: 34px;
   min-height: 100%;
-  animation: appIn .7s cubic-bezier(.22, .8, .3, 1) both;
+  animation: appIn .3s cubic-bezier(.22, .8, .3, 1) both;
 }
 
 /* 内容区：所有卡片之间的统一间距都在这里 */
@@ -375,7 +386,7 @@ body {
 .ring { position: relative; width: 92px; height: 92px; flex: 0 0 auto; }
 .ring svg { transform: rotate(-90deg); width: 100%; height: 100%; }
 .ring .track { fill: none; stroke: rgba(255, 255, 255, .16); stroke-width: 8; }
-.ring .val { fill: none; stroke: var(--aqi-c, var(--accent2)); stroke-width: 8; stroke-linecap: round; transition: stroke-dashoffset 1s cubic-bezier(.22, .8, .3, 1); }
+.ring .val { fill: none; stroke: var(--aqi-c, var(--accent2)); stroke-width: 8; stroke-linecap: round; transition: stroke-dashoffset .45s cubic-bezier(.22, .8, .3, 1); }
 .ring .num {
   position: absolute; inset: 0; display: grid; place-items: center;
   font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums;
@@ -403,7 +414,7 @@ body {
   background: rgba(6, 14, 26, .42);
   backdrop-filter: blur(8px);
   display: none; place-items: start center; padding-top: 12vh;
-  animation: fade .22s ease both;
+  animation: fade .14s ease both;
 }
 .overlay.on { display: grid; }
 @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
@@ -415,7 +426,7 @@ body {
   box-shadow: 0 30px 80px rgba(0, 0, 0, .40);
   backdrop-filter: blur(30px) saturate(160%);
   padding: 14px;
-  animation: pop .26s cubic-bezier(.22, .9, .3, 1) both;
+  animation: pop .16s cubic-bezier(.22, .9, .3, 1) both;
 }
 @keyframes pop { from { opacity: 0; transform: translateY(-10px) scale(.98) } to { opacity: 1; transform: none } }
 .sheet input {
@@ -445,7 +456,7 @@ body {
   background: var(--glass); border: 1px solid var(--stroke); border-radius: 18px;
   box-shadow: 0 26px 70px rgba(0, 0, 0, .38); backdrop-filter: blur(28px);
   display: none;
-  animation: pop .2s ease both;
+  animation: pop .13s ease both;
 }
 .pop.on { display: block; }
 .pop .pt { font-size: 10.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--fg2); margin: 4px 4px 9px; }

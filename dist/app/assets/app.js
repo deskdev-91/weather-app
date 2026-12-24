@@ -696,7 +696,7 @@ async function fetchAll(city) {
 /* ------------------------------------------------------------------ */
 const fx = {
   canvas: null, ctx: null, w: 0, h: 0, dpr: 1,
-  scene: 'clear-day', items: [], splashes: [], surfaces: [], raf: 0, t: 0, flash: 0,
+  scene: 'clear-day', items: [], splashes: [], surfaces: [], raf: 0, t: 0, flash: 0, rainLv: 3,
 
   mount() {
     if (this.canvas) return;
@@ -731,7 +731,8 @@ const fx = {
       if (b.width > 60 && b.height > 40) this.surfaces.push({ l: b.left + 3, r: b.right - 3, y: b.top });
     });
   },
-  set(scene) {
+  set(scene, lv) {
+    if (lv) this.rainLv = clamp(Math.round(lv), 1, 4);
     if (this.scene === scene) return;
     this.scene = scene;
     this.build();
@@ -763,8 +764,20 @@ const fx = {
       }
     } else if (s === 'rain' || s === 'thunder') {
       this.splashes = [];
-      for (let i = 0; i < 210; i++) {
-        this.items.push({ k: 'drop', x: rnd(-40, this.w + 40), y: rnd(-this.h * .5, this.h), l: rnd(14, 34), sp: rnd(560, 1080), a: rnd(.18, .46) });
+      /* 四档雨强：0–109 小雨 / 110–219 中雨 / 220–329 大雨 / 330–419 暴雨 */
+      const bands = [
+        { n: 110, l: [10, 20], sp: [460, 720], a: [.12, .28] },
+        { n: 110, l: [14, 28], sp: [600, 950], a: [.16, .36] },
+        { n: 110, l: [18, 36], sp: [780, 1200], a: [.2, .44] },
+        { n: 90, l: [24, 46], sp: [950, 1450], a: [.24, .5] },
+      ];
+      for (const b of bands) {
+        for (let i = 0; i < b.n; i++) {
+          this.items.push({
+            k: 'drop', x: rnd(-40, this.w + 40), y: rnd(-this.h * .5, this.h),
+            l: rnd(b.l[0], b.l[1]), sp: rnd(b.sp[0], b.sp[1]), a: rnd(b.a[0], b.a[1]),
+          });
+        }
       }
     } else if (s === 'snow') {
       for (let i = 0; i < 90; i++) {
@@ -824,21 +837,25 @@ const fx = {
       }
     } else if (s === 'rain' || s === 'thunder') {
       const dt = .016, bottom = this.h - 3, dim = s === 'thunder' ? .8 : 1;
+      const LV = [0, 110, 220, 330, 420], SPL = [0, .18, .26, .34, .46];
+      const nDrop = LV[this.rainLv] || 330, splP = SPL[this.rainLv] || .34;
+      const cap = Math.round(240 + splP * 320);
       ctx.strokeStyle = '#d9eeff'; ctx.lineWidth = 1.15; ctx.lineCap = 'round';
-      for (const it of this.items) {
+      for (let di = 0; di < nDrop; di++) {
+        const it = this.items[di];
         const prevY = it.y;
         it.y += it.sp * dt; it.x -= it.sp * .16 * dt;
         /* 落在卡片上沿：溅开一小簇水花 */
         for (const sf of this.surfaces) {
           if (prevY < sf.y && it.y >= sf.y && it.x >= sf.l && it.x <= sf.r) {
-            if (Math.random() < .3 && this.splashes.length < 360) {
+            if (Math.random() < splP && this.splashes.length < cap) {
               this.splashes.push({ x: it.x, y: sf.y + rnd(2, 7), t: 0, life: rnd(.28, .46), r: rnd(.6, 1.35), w: rnd(.75, 1.4) });
             }
             break;
           }
         }
         if (it.y > bottom + 26) {
-          if (Math.random() < .7 && this.splashes.length < 360) {
+          if (Math.random() < Math.min(.8, splP * 1.6) && this.splashes.length < cap) {
             this.splashes.push({ x: it.x, y: bottom, t: 0, life: rnd(.32, .5), r: rnd(.7, 1.25), w: rnd(.85, 1.4) });
           }
           it.y = rnd(-this.h * .35, -20); it.x = rnd(-40, this.w + 40);
@@ -906,9 +923,37 @@ function themeFor(code, isDay) {
   return isDay ? 'clear-day' : 'clear-night';
 }
 
-function applyTheme(resolved) {
+/* 雨强：1 小 / 2 中 / 3 大 / 4 暴雨雷暴，跟天气预报走 */
+function rainLevelOf(cur, cn) {
+  const forced = new URLSearchParams(location.search).get('lv');  /* 调试：?lv=1..4 强制雨强 */
+  if (forced) return clamp(Math.round(+forced) || 2, 1, 4);
+  const t = (cn && cn.type) ? String(cn.type) : '';
+  if (t) {
+    if (/特大暴雨|大暴雨|暴雨/.test(t)) return 4;
+    if (/大雨|强降雨/.test(t)) return 3;
+    if (/雷阵雨|中雨|阵雨/.test(t)) return 2;
+    if (/小雨|毛毛雨|细雨|微雨/.test(t)) return 1;
+  }
+  const c = cur ? cur.weather_code : null;
+  if (c == null) return 2;
+  if (c >= 95) return 4;
+  if (c === 65 || c === 82 || c === 67) return 3;
+  if (c === 63 || c === 66 || c === 81) return 2;
+  if (c >= 51) {
+    /* 有实时雨量时按 mm/h 校正 */
+    const p = cur.precipitation;
+    if (p != null) {
+      if (p >= 8) return 3;
+      if (p >= 2.5) return 2;
+    }
+    return 1;
+  }
+  return 2;
+}
+
+function applyTheme(resolved, lv) {
   document.documentElement.dataset.theme = resolved;
-  fx.set(resolved);
+  fx.set(resolved, lv);
   const pop = $('#theme-pop');
   if (pop) {
     pop.querySelectorAll('.sw').forEach(el => el.classList.toggle('on', el.dataset.id === state.theme));
@@ -1196,7 +1241,8 @@ function render() {
   </div>`;
 
   const resolved = state.theme === 'auto' ? themeFor(cur.weather_code, isDay) : state.theme;
-  applyTheme(resolved);
+  state.rainLv = rainLevelOf(cur, cn);
+  applyTheme(resolved, state.rainLv);
   renderFooter();
 }
 
@@ -1496,7 +1542,7 @@ function shell(root) {
     renderThemePop();
     const d = state.data;
     const cur = d ? d.weather.current : null;
-    applyTheme(state.theme === 'auto' && cur ? themeFor(cur.weather_code, cur.is_day === 1) : state.theme);
+    applyTheme(state.theme === 'auto' && cur ? themeFor(cur.weather_code, cur.is_day === 1) : state.theme, state.rainLv || 3);
     $('#theme-pop').classList.remove('on');
   };
 
@@ -1563,7 +1609,7 @@ export async function mount(root) {
   if (root.dataset.mounted === '1') return;
   root.dataset.mounted = '1';
 
-  const cssHref = new URL('./style.css', import.meta.url).href + '?v=34';
+  const cssHref = new URL('./style.css', import.meta.url).href + '?v=35';
   if (!document.querySelector('link[data-weather-css]')) {
     const link = document.createElement('link');
     link.rel = 'stylesheet';
