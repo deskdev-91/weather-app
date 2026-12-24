@@ -207,7 +207,7 @@ Say "[OK] 安装包已上传：$($asset.name)（$([math]::Round($asset.size/1KB)
 $url = $asset.browser_download_url
 try {
   $head = Invoke-WebRequest -Uri $url -Method Head -MaximumRedirection 5
-  $len = [int64]$head.Headers['Content-Length']
+  $len = [int64](@($head.Headers['Content-Length'])[0])
 } catch { Die "公开下载实测失败：$url`n$($_.Exception.Message)" }
 if ($len -ne $zipSize) { Die "下载体积不一致：远端 $len / 本地 $zipSize" }
 Say "[OK] 公开下载实测通过：$url（$len 字节）"
