@@ -696,9 +696,10 @@ async function fetchAll(city) {
 /* ------------------------------------------------------------------ */
 const fx = {
   canvas: null, ctx: null, w: 0, h: 0, dpr: 1,
-  scene: 'clear-day', items: [], splashes: [], surfaces: [], raf: 0, t: 0, flash: 0, rainLv: 3,
+  scene: 'clear-day', items: [], splashes: [], surfaces: [], raf: 0, t: 0, flash: 0, rainLv: 3, snowLv: 2,
   flows: [], foam: [], ripples: [], waterFill: 0, drain: false, drainBtn: null,
   film: [], drips: [], bubbles: [],
+  snowFill: 0, caps: [], puffs: [], snowPreset: null, snowLast: 0,
 
   mount() {
     if (this.canvas) return;
@@ -736,6 +737,11 @@ const fx = {
       this.fillPreset = clamp(+f0 || 0, 0, 1);
       this.waterFill = this.fillPreset;
     }
+    const sf0 = u.get('snowfill');                          /* 调试：?snowfill=0.6 预设积雪厚度 */
+    if (sf0 != null) {
+      this.snowPreset = clamp(+sf0 || 0, 0, 1);
+      this.snowFill = this.snowPreset;
+    }
     this.syncDrain();
   },
   setDrain(on) {
@@ -768,20 +774,27 @@ const fx = {
         this.surfaces.push({ l: b.left + 3, r: b.right - 3, y: b.top, b: b.bottom });
       }
     });
+    if (this.caps.length !== this.surfaces.length) {
+      const keep = this.caps;
+      this.caps = this.surfaces.map((s, i) => ({ h: keep[i] ? keep[i].h : 0, n: rnd(0, 6.28) }));
+    }
   },
-  set(scene, lv) {
+  set(scene, lv, slv) {
     if (lv) this.rainLv = clamp(Math.round(lv), 1, 4);
+    if (slv) this.snowLv = clamp(Math.round(slv), 1, 4);
     if (this.scene === scene) return;
     this.scene = scene;
     this.build();
     this.layer();
   },
-  /* 雨/雷雨要盖在卡片之上做"全屏雨幕"，其余场景仍压在背景层 */
+  /* 雨/雷雨/雪要盖在卡片之上：雨是雨幕，雪要能把卡片埋起来 */
   layer() {
     if (!this.canvas) return;
-    const above = this.scene === 'rain' || this.scene === 'thunder';
+    const above = this.scene === 'rain' || this.scene === 'thunder' || this.scene === 'snow';
     this.canvas.style.zIndex = above ? '4' : '-1';
-    if (this.drainBtn) this.drainBtn.style.display = above ? 'flex' : 'none';
+    /* 放水口只属于雨天 */
+    const wet = this.scene === 'rain' || this.scene === 'thunder';
+    if (this.drainBtn) this.drainBtn.style.display = wet ? 'flex' : 'none';
   },
   build() {
     const s = this.scene, n = {};
@@ -821,8 +834,24 @@ const fx = {
       }
       this.initWater();
     } else if (s === 'snow') {
-      for (let i = 0; i < 90; i++) {
-        this.items.push({ k: 'flake', x: rnd(0, this.w), y: rnd(0, this.h), r: rnd(1.4, 3.4), sp: rnd(18, 52), p: rnd(0, 6.28), a: rnd(.4, .9) });
+      this.snowFill = this.snowPreset != null ? this.snowPreset : 0;   /* 每次进雪天，积雪从薄开始堆 */
+      this.puffs = [];
+      this.snowLast = 0;
+      this.caps = this.surfaces.map((s, i) => ({ h: this.caps[i] ? this.caps[i].h : 0, n: rnd(0, 6.28) }));
+      /* 四档雪量：1 小雪 / 2 中雪 / 3 大雪 / 4 暴雪，雪片数量、大小、速度都跟着变 */
+      const SL = [
+        { n: 55, r: [1.1, 2.4], sp: [14, 32], a: [.35, .7] },
+        { n: 100, r: [1.3, 3.0], sp: [20, 46], a: [.4, .8] },
+        { n: 165, r: [1.6, 3.8], sp: [26, 62], a: [.45, .88] },
+        { n: 240, r: [1.8, 4.6], sp: [34, 82], a: [.5, .95] },
+      ][clamp(this.snowLv, 1, 4) - 1];
+      for (let i = 0; i < SL.n; i++) {
+        this.items.push({
+          k: 'flake', x: rnd(0, this.w), y: rnd(0, this.h),
+          r: rnd(SL.r[0], SL.r[1]), sp: rnd(SL.sp[0], SL.sp[1]),
+          p: rnd(0, 6.28), a: rnd(SL.a[0], SL.a[1]),
+          sw: rnd(.5, 1.7),                                    /* 横向飘摆幅度 */
+        });
       }
     }
     void n;
@@ -850,6 +879,137 @@ const fx = {
         r: rnd(.8, 2.4), sp: rnd(8, 26), a: rnd(.18, .5), p: rnd(0, 6.28),
       });
     }
+  },
+  /* ---------------- 积雪：底面积雪一路堆到埋住整屏，卡片上沿也积雪 ---------------- */
+  snowH() { return this.snowFill * (this.h + 24); },
+  /* 雪面不像水面那样有规则波形：大起伏 + 碎小起伏 + 落雪压出的雪包，边缘是钝的 */
+  snowTopY(x) {
+    const sh = this.snowH();
+    if (sh < .6) return this.h + 6;
+    const k = .45 + .8 * this.snowFill;
+    let y = this.h + 6 - sh
+      + Math.sin(x * .0121 + 1.1 + this.t * .1) * 8.4 * k
+      + Math.sin(x * .0053 - .6 + this.t * .06) * 13 * k
+      + Math.sin(x * .043 + 2.4) * 3.2 * k
+      + Math.sin(x * .096 - this.t * .14) * 1.5 * k;
+    for (const p of this.puffs) {
+      const d = (x - p.x) / p.r;
+      if (d > -2.4 && d < 2.4) y -= p.h * Math.exp(-d * d);
+    }
+    return y;
+  },
+  /* 雪体：近白偏冷的雪面 + 松软的雪包顶边 + 雪垄明暗 + 雪面下的冷影 + 面上的雪粒 */
+  drawSnow(ctx) {
+    if (this.snowFill < .006) return;
+    const sh = this.snowH(), al = Math.min(1, this.snowFill * 3.6), top = this.h - sh;
+    ctx.beginPath();
+    ctx.moveTo(-4, this.h + 8);
+    for (let x = -4; x <= this.w + 12; x += 5) ctx.lineTo(x, this.snowTopY(x));
+    ctx.lineTo(this.w + 12, this.h + 8);
+    ctx.closePath();
+    const g = ctx.createLinearGradient(0, top - 8, 0, this.h);
+    g.addColorStop(0, 'rgba(255,255,255,' + (.97 * al).toFixed(3) + ')');
+    g.addColorStop(.045, 'rgba(250,253,255,' + (.94 * al).toFixed(3) + ')');
+    /* 积雪靠雪面这一层最实，越往下越透，卡片像被雪一点点吃掉，而不是糊上一层雾 */
+    g.addColorStop(.13, 'rgba(233,244,252,' + (.8 * al).toFixed(3) + ')');
+    g.addColorStop(.5, 'rgba(214,230,246,' + (.66 * al).toFixed(3) + ')');
+    g.addColorStop(.85, 'rgba(188,209,229,' + (.6 * al).toFixed(3) + ')');
+    g.addColorStop(1, 'rgba(170,193,216,' + (.62 * al).toFixed(3) + ')');
+    ctx.fillStyle = g;
+    ctx.fill();
+
+    /* 雪堆的体积：雪垄（暗面 + 迎光面），让雪不是一块白板 */
+    ctx.save();
+    ctx.clip();
+    const span = Math.max(40, sh - 6);
+    for (let i = 0; i < 16; i++) {
+      const bx = ((i * 173 + 70) % (this.w + 200)) - 100;
+      const by = this.snowTopY(bx) + 12 + ((i * 97) % span);
+      const bw = 76 + (i % 5) * 34, bh = 13 + (i % 4) * 9;
+      const dg = ctx.createRadialGradient(bx, by, 0, bx, by, bw * .5);
+      dg.addColorStop(0, 'rgba(150,180,208,' + (.11 * al).toFixed(3) + ')');
+      dg.addColorStop(1, 'rgba(150,180,208,0)');
+      ctx.fillStyle = dg;
+      ctx.beginPath(); ctx.ellipse(bx, by, bw * .5, bh * .5, 0, 0, 6.284); ctx.fill();
+      /* 迎光面：阴影上方偏白，雪垄才有起伏感 */
+      const hg = ctx.createRadialGradient(bx - bw * .1, by - bh * .55, 0, bx - bw * .1, by - bh * .55, bw * .3);
+      hg.addColorStop(0, 'rgba(255,255,255,' + (.42 * al).toFixed(3) + ')');
+      hg.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = hg;
+      ctx.beginPath(); ctx.ellipse(bx - bw * .1, by - bh * .55, bw * .3, bh * .26, 0, 0, 6.284); ctx.fill();
+    }
+    /* 风压出的浅雪纹：横向几道长条，越深越淡 */
+    ctx.lineWidth = 9;
+    for (let i = 0; i < 3; i++) {
+      ctx.strokeStyle = 'rgba(158,186,212,' + (.1 * al * (1 - i * .25)).toFixed(3) + ')';
+      ctx.beginPath();
+      for (let x = -4; x <= this.w + 8; x += 8) {
+        const y = this.snowTopY(x) + 30 + i * (span / 3.4) + Math.sin(x * .017 + i * 2.1) * 5;
+        if (x === -4) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    /* 松软顶边：沿雪面一串高矮不一的雪包（新雪表面的钝边） */
+    ctx.fillStyle = 'rgba(255,255,255,' + (.97 * al).toFixed(3) + ')';
+    for (let x = -4; x <= this.w + 12; x += 7) {
+      const y = this.snowTopY(x);
+      const r = 2.4 + ((Math.sin(x * 1.7 + 2) + 1) * 2.6);
+      ctx.beginPath(); ctx.arc(x, y + 1.4, r, Math.PI, 0, true); ctx.fill();
+    }
+    /* 雪面下的冷影：贴着雪面几像素，让雪堆"立"起来 */
+    ctx.strokeStyle = 'rgba(146,176,204,' + (.16 * al).toFixed(3) + ')';
+    ctx.lineWidth = 9;
+    ctx.beginPath();
+    for (let x = -4; x <= this.w + 8; x += 8) {
+      const y = this.snowTopY(x) + 6;
+      if (x === -4) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(146,176,204,' + (.3 * al).toFixed(3) + ')';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    for (let x = -4; x <= this.w + 8; x += 8) {
+      const y = this.snowTopY(x) + 2.4;
+      if (x === -4) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    /* 雪粒：面上的小白点与浅灰暗点混着，才不像一张白纸 */
+    for (let i = 0; i < 190; i++) {
+      const x = ((i * 137.5) % (this.w + 40)) - 20;
+      const y = this.snowTopY(x) + 4 + ((i * 47) % Math.max(14, sh - 4));
+      if (y > this.h - 2) continue;
+      const r = .45 + ((i * 7) % 10) / 11;
+      const light = i % 3 !== 0;
+      ctx.fillStyle = light
+        ? 'rgba(255,255,255,' + ((.55 + r * .2) * al).toFixed(3) + ')'
+        : 'rgba(150,180,208,' + (.14 * al).toFixed(3) + ')';
+      ctx.beginPath(); ctx.arc(x, y, r, 0, 6.284); ctx.fill();
+    }
+  },
+  /* 卡片上沿积雪：雪越堆越厚，最厚 15px，边缘是圆乎乎的雪盖；卡片被雪埋掉后雪盖不再单独画 */
+  drawCaps(ctx, dt) {
+    this.surfaces.forEach((s, i) => {
+      const c = this.caps[i];
+      if (!c) return;
+      if (this.snowH() > .6 && s.y > this.snowTopY((s.l + s.r) * .5) + 2) return;
+      const target = Math.min(16, 4 + this.snowFill * 20);
+      c.h += (target - c.h) * Math.min(1, dt * .8);
+      if (c.h < .7) return;
+      const al = Math.min(1, .35 + this.snowFill * 2.2);
+      ctx.fillStyle = 'rgba(255,255,255,' + (.93 * al).toFixed(3) + ')';
+      for (let x = s.l + 3; x <= s.r; x += 10) {
+        const rr = c.h * (.5 + .5 * (.5 + .5 * Math.sin(x * .06 + c.n)));
+        ctx.beginPath(); ctx.arc(x, s.y + 1.8, rr, Math.PI, 0, true); ctx.fill();
+      }
+      ctx.strokeStyle = 'rgba(146,176,204,' + (.26 * al).toFixed(3) + ')';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(s.l, s.y + 2.4);
+      ctx.lineTo(s.r, s.y + 2.4);
+      ctx.stroke();
+    });
   },
   /* 积水不再只贴在窗沿：默认一路涨，涨到底就淹满整个窗口（waterFill 0→1 = 空→满屏） */
   waterH() { return this.waterFill * (this.h + 26); },
@@ -1338,12 +1498,39 @@ const fx = {
         }
       }
     } else if (s === 'snow') {
+      /* 积雪按雪量分档增长（按真实时间），小雪慢慢堆，暴雪很快就埋住卡片 */
+      const nowMs = performance.now();
+      const dr = this.snowLast ? Math.min(1.2, (nowMs - this.snowLast) / 1000) : .016;
+      this.snowLast = nowMs;
+      const SNOW_RISE = [0, .0042, .0078, .0135, .022];   /* 小雪≈4 分 / 中雪≈2 分 / 大雪≈1 分 15 秒 / 暴雪≈45 秒堆满 */
+      const rise = this.snowPreset != null ? 0 : (SNOW_RISE[this.snowLv] || .0078);
+      if (this.snowFill < 1) this.snowFill = Math.min(1, this.snowFill + rise * dr);
+      /* 落雪压出的雪包慢慢塌平 */
+      for (const p of this.puffs) { p.h *= .982; if (p.h < .4) p.dead = true; }
+      this.puffs = this.puffs.filter(p => !p.dead);
+
+      this.drawSnow(ctx);
+      this.drawCaps(ctx, .016);
+
       for (const it of this.items) {
-        it.y += it.sp * .016;
-        it.x += Math.sin(this.t * .8 + it.p) * .8;
-        if (it.y > this.h + 10) { it.y = -10; it.x = rnd(0, this.w); }
+        it.y += it.sp * .016 * (1 + it.r * .04);
+        it.x += Math.sin(this.t * .7 + it.p) * it.sw * .8;
+        /* 落到雪面上就停住、堆出一个小雪包，再从顶上重新飘下来 */
+        if (this.snowFill > .02) {
+          if (it.y > this.snowTopY(it.x)) {
+            this.puffs.push({ x: it.x, r: rnd(10, 22), h: rnd(1.4, 3.6) * (1 + this.snowFill) });
+            if (this.puffs.length > 90) this.puffs.shift();
+            it.y = -8 - rnd(0, this.h * .16);
+            it.x = rnd(-20, this.w + 20);
+            continue;
+          }
+        } else if (it.y > this.h + 10) { it.y = -10; it.x = rnd(0, this.w); }
         ctx.globalAlpha = it.a; ctx.fillStyle = '#ffffff';
         ctx.beginPath(); ctx.arc(it.x, it.y, it.r, 0, 6.284); ctx.fill();
+        if (it.r > 2.5) {                                  /* 大点的雪团带一圈柔光 */
+          ctx.globalAlpha = it.a * .2;
+          ctx.beginPath(); ctx.arc(it.x, it.y, it.r * 2.5, 0, 6.284); ctx.fill();
+        }
       }
       ctx.globalAlpha = 1;
     }
@@ -1391,9 +1578,28 @@ function rainLevelOf(cur, cn) {
   return 2;
 }
 
+/* 雪量：1 小雪 / 2 中雪 / 3 大雪 / 4 暴雪，跟天气预报走 */
+function snowLevelOf(cur, cn) {
+  const forced = new URLSearchParams(location.search).get('slv');  /* 调试：?slv=1..4 强制雪量 */
+  if (forced) return clamp(Math.round(+forced) || 2, 1, 4);
+  const t = (cn && cn.type) ? String(cn.type) : '';
+  if (t) {
+    if (/暴雪|大暴雪|特大暴雪/.test(t)) return 4;
+    if (/大雪|强降雪/.test(t)) return 3;
+    if (/中雪|阵雪|雨夹雪|雨雪/.test(t)) return 2;
+    if (/小雪|零星小雪|微雪|米雪|雪粒/.test(t)) return 1;
+  }
+  const c = cur ? cur.weather_code : null;
+  if (c == null) return 2;
+  if (c === 75 || c === 86) return 4;   /* 大雪 / 强阵雪 */
+  if (c === 73 || c === 85) return 3;   /* 中雪 / 阵雪 */
+  if (c === 71 || c === 77) return 2;   /* 小雪 / 雪粒 */
+  return 2;
+}
+
 function applyTheme(resolved, lv) {
   document.documentElement.dataset.theme = resolved;
-  fx.set(resolved, lv);
+  fx.set(resolved, lv, state.snowLv);
   const pop = $('#theme-pop');
   if (pop) {
     pop.querySelectorAll('.sw').forEach(el => el.classList.toggle('on', el.dataset.id === state.theme));
@@ -1682,6 +1888,7 @@ function render() {
 
   const resolved = state.theme === 'auto' ? themeFor(cur.weather_code, isDay) : state.theme;
   state.rainLv = rainLevelOf(cur, cn);
+  state.snowLv = snowLevelOf(cur, cn);
   applyTheme(resolved, state.rainLv);
   renderFooter();
 }
