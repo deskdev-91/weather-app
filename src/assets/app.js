@@ -696,18 +696,22 @@ async function fetchAll(city) {
 /* ------------------------------------------------------------------ */
 const fx = {
   canvas: null, ctx: null, w: 0, h: 0, dpr: 1,
-  scene: 'clear-day', items: [], raf: 0, t: 0, flash: 0,
+  scene: 'clear-day', items: [], splashes: [], surfaces: [], raf: 0, t: 0, flash: 0,
 
   mount() {
     if (this.canvas) return;
     const c = document.createElement('canvas');
     c.id = 'fx';
+    /* 关键：canvas 有 width/height 属性后会按像素尺寸撑开布局，必须把 CSS 尺寸钉成视口大小 */
+    c.style.width = '100%';
+    c.style.height = '100%';
     document.body.appendChild(c);
     this.canvas = c;
     this.ctx = c.getContext('2d');
     this.resize();
     window.addEventListener('resize', () => this.resize());
     this.build();
+    this.layer();
     this.loop();
   },
   resize() {
@@ -717,11 +721,27 @@ const fx = {
     this.canvas.width = Math.floor(this.w * this.dpr);
     this.canvas.height = Math.floor(this.h * this.dpr);
     this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    this.collectSurfaces();
+  },
+  /* 卡片上沿 = 雨点溅开的"台面"，让雨溅散落在屏幕上而不是只堆在底边 */
+  collectSurfaces() {
+    this.surfaces = [];
+    document.querySelectorAll('.card').forEach(el => {
+      const b = el.getBoundingClientRect();
+      if (b.width > 60 && b.height > 40) this.surfaces.push({ l: b.left + 3, r: b.right - 3, y: b.top });
+    });
   },
   set(scene) {
     if (this.scene === scene) return;
     this.scene = scene;
     this.build();
+    this.layer();
+  },
+  /* 雨/雷雨要盖在卡片之上做"全屏雨幕"，其余场景仍压在背景层 */
+  layer() {
+    if (!this.canvas) return;
+    const above = this.scene === 'rain' || this.scene === 'thunder';
+    this.canvas.style.zIndex = above ? '4' : '-1';
   },
   build() {
     const s = this.scene, n = {};
@@ -742,8 +762,9 @@ const fx = {
         });
       }
     } else if (s === 'rain' || s === 'thunder') {
-      for (let i = 0; i < 130; i++) {
-        this.items.push({ k: 'drop', x: rnd(0, this.w), y: rnd(0, this.h), l: rnd(12, 30), sp: rnd(420, 780), a: rnd(.2, .5) });
+      this.splashes = [];
+      for (let i = 0; i < 210; i++) {
+        this.items.push({ k: 'drop', x: rnd(-40, this.w + 40), y: rnd(-this.h * .5, this.h), l: rnd(14, 34), sp: rnd(560, 1080), a: rnd(.18, .46) });
       }
     } else if (s === 'snow') {
       for (let i = 0; i < 90; i++) {
@@ -757,6 +778,8 @@ const fx = {
     const ctx = this.ctx;
     if (!ctx || !this.w) return;
     this.t += .016;
+    this.fc = (this.fc || 0) + 1;
+    if (this.fc % 120 === 0) this.collectSurfaces();
     ctx.clearRect(0, 0, this.w, this.h);
     const s = this.scene;
 
@@ -799,29 +822,63 @@ const fx = {
         ctx.fillStyle = g;
         ctx.beginPath(); ctx.ellipse(it.x, it.y, it.r * 2, it.r * .42, 0, 0, 6.284); ctx.fill();
       }
-    } else if (s === 'rain') {
-      ctx.strokeStyle = '#cfe9ff'; ctx.lineWidth = 1.3; ctx.lineCap = 'round';
+    } else if (s === 'rain' || s === 'thunder') {
+      const dt = .016, bottom = this.h - 3, dim = s === 'thunder' ? .8 : 1;
+      ctx.strokeStyle = '#d9eeff'; ctx.lineWidth = 1.15; ctx.lineCap = 'round';
       for (const it of this.items) {
-        it.y += it.sp * .016; it.x -= it.sp * .0022;
-        if (it.y > this.h + 40) { it.y = -30; it.x = rnd(0, this.w * 1.1); }
-        ctx.globalAlpha = it.a;
-        ctx.beginPath(); ctx.moveTo(it.x, it.y); ctx.lineTo(it.x + it.l * .16, it.y + it.l); ctx.stroke();
+        const prevY = it.y;
+        it.y += it.sp * dt; it.x -= it.sp * .16 * dt;
+        /* 落在卡片上沿：溅开一小簇水花 */
+        for (const sf of this.surfaces) {
+          if (prevY < sf.y && it.y >= sf.y && it.x >= sf.l && it.x <= sf.r) {
+            if (Math.random() < .3 && this.splashes.length < 360) {
+              this.splashes.push({ x: it.x, y: sf.y + rnd(2, 7), t: 0, life: rnd(.28, .46), r: rnd(.6, 1.35), w: rnd(.75, 1.4) });
+            }
+            break;
+          }
+        }
+        if (it.y > bottom + 26) {
+          if (Math.random() < .7 && this.splashes.length < 360) {
+            this.splashes.push({ x: it.x, y: bottom, t: 0, life: rnd(.32, .5), r: rnd(.7, 1.25), w: rnd(.85, 1.4) });
+          }
+          it.y = rnd(-this.h * .35, -20); it.x = rnd(-40, this.w + 40);
+        }
+        ctx.globalAlpha = it.a * dim;
+        ctx.beginPath(); ctx.moveTo(it.x, it.y); ctx.lineTo(it.x + it.l * .18, it.y + it.l); ctx.stroke();
       }
-      ctx.globalAlpha = 1;
-    } else if (s === 'thunder') {
-      ctx.strokeStyle = '#cfe9ff'; ctx.lineWidth = 1.3; ctx.lineCap = 'round';
-      for (const it of this.items) {
-        it.y += it.sp * .016; it.x -= it.sp * .0022;
-        if (it.y > this.h + 40) { it.y = -30; it.x = rnd(0, this.w * 1.1); }
-        ctx.globalAlpha = it.a * .8;
-        ctx.beginPath(); ctx.moveTo(it.x, it.y); ctx.lineTo(it.x + it.l * .16, it.y + it.l); ctx.stroke();
+      ctx.lineWidth = 1.05; ctx.strokeStyle = '#e6f4ff'; ctx.fillStyle = '#e6f4ff';
+      const keep = [];
+      for (const sp of this.splashes) {
+        sp.t += dt;
+        const k = sp.t / sp.life;
+        if (k >= 1) continue;
+        const a = (1 - k) * .82 * dim, r = sp.r, ww = sp.w || 1;
+        /* 水面溅开的环（更淡，避免像装饰线） */
+        ctx.globalAlpha = a * .5;
+        ctx.beginPath();
+        ctx.ellipse(sp.x, sp.y, (1.2 + k * 9) * r * ww, (.7 + k * 3.1) * r, 0, 0, 6.284);
+        ctx.stroke();
+        /* 溅起的四滴水珠（抛物线起落） */
+        ctx.globalAlpha = a;
+        const h = 14 * Math.sin(Math.min(k, 1) * Math.PI) * r;
+        for (const d of [[-1, .95], [-.42, 1], [.46, .96], [1, .82]]) {
+          const rr = (1.45 - k * .5) * r * d[1];
+          if (rr <= .3) continue;
+          ctx.beginPath();
+          ctx.arc(sp.x + d[0] * (3 + k * 9) * r, sp.y - h * d[1], rr, 0, 6.284);
+          ctx.fill();
+        }
+        keep.push(sp);
       }
+      this.splashes = keep;
       ctx.globalAlpha = 1;
-      if (Math.random() < .0035) this.flash = 1;
-      if (this.flash > 0) {
-        ctx.fillStyle = 'rgba(200,215,255,' + (this.flash * .28).toFixed(3) + ')';
-        ctx.fillRect(0, 0, this.w, this.h);
-        this.flash -= .05;
+      if (s === 'thunder') {
+        if (Math.random() < .0035) this.flash = 1;
+        if (this.flash > 0) {
+          ctx.fillStyle = 'rgba(200,215,255,' + (this.flash * .28).toFixed(3) + ')';
+          ctx.fillRect(0, 0, this.w, this.h);
+          this.flash -= .05;
+        }
       }
     } else if (s === 'snow') {
       for (const it of this.items) {
@@ -1506,7 +1563,7 @@ export async function mount(root) {
   if (root.dataset.mounted === '1') return;
   root.dataset.mounted = '1';
 
-  const cssHref = new URL('./style.css', import.meta.url).href + '?v=22';
+  const cssHref = new URL('./style.css', import.meta.url).href + '?v=34';
   if (!document.querySelector('link[data-weather-css]')) {
     const link = document.createElement('link');
     link.rel = 'stylesheet';
@@ -1522,6 +1579,8 @@ export async function mount(root) {
   const qp = new URLSearchParams(location.search);
   const qsrc = qp.get('src');
   if (qsrc && SOURCES.some(s => s.id === qsrc)) state.source = qsrc;
+  const qth = qp.get('theme');
+  if (qth) state.theme = qth;
 
   if (location.search.indexOf('noanim') >= 0) {
     const st = document.createElement('style');

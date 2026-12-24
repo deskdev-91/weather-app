@@ -133,7 +133,7 @@ body {
   background: radial-gradient(1000px 500px at 50% 120%, rgba(0, 0, 0, .18), transparent 70%);
   pointer-events: none;
 }
-#fx { position: fixed; inset: 0; z-index: -1; pointer-events: none; }
+#fx { position: fixed; inset: 0; z-index: 4; pointer-events: none; }
 
 /* ---------------- 外壳 ---------------- */
 .app {

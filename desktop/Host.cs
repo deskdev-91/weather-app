@@ -26,6 +26,7 @@ namespace WeatherApp
                 string a = args[i] ?? "";
                 if (a.StartsWith("--src=")) q += "&src=" + a.Substring(6);
                 else if (a.StartsWith("--ui=")) q += "&ui=" + a.Substring(5);
+                else if (a.StartsWith("--theme=")) q += "&theme=" + a.Substring(8);
             }
             return q.Length == 0 ? "" : "?x=1" + q;
         }
