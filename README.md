@@ -1,0 +1,83 @@
+# 天气 · Weather
+
+Windows 桌面天气应用。前端是一份纯 ES 模块（`src/`），桌面壳是 WinForms + WebView2 宿主（`desktop/Host.cs`），构建脚本把两者拼成一个可双击运行的目录。
+
+![预览](docs/preview.png)
+
+## 特性
+
+- **无边框窗口**：去掉原生标题栏与窗框，最小化 / 最大化 / 关闭按钮自绘在右上角；顶部空白处可拖动，双击最大化，四边四角可拉伸。
+- **左右两栏布局**：左栏逐小时（中国天气网数据时显示天气指数）+ 逐日预报；右栏天气详情（2 列 × 4 行）+ 日出日落弧线；底部空气质量与今日建议。
+- **双数据源**：国内城市走中国天气网接口（宿主内置桥接，支持 15 天逐日、天气指数、生活建议），接口异常时自动回落 Open-Meteo；国外城市直接用 Open-Meteo。
+- **11 套主题**：深空、极光、雾雪、海盐、暮山、奶油、石墨、森林、落日、深海、晨雾，可一键切换。
+- **城市管理**：常用城市标签常驻，可按名称搜索全球城市；单位切换 ℃ / ℉；数据每 10 分钟自动刷新。
+
+## 直接运行（免编译）
+
+`dist/` 是一份已构建好的绿色版，双击 `dist/WeatherApp.exe` 即可：
+
+- 需要系统已安装 **WebView2 Runtime**（Win11 自带；Win10 一般随 Edge 已装，缺失时到微软官网下载 Evergreen Runtime）。
+- `WeatherApp.exe` 必须和同目录的 `app/`、3 个 `Microsoft.Web.WebView2*.dll`、`WebView2Loader.dll` 放在一起。
+- 换目录后如需桌面快捷方式，双击 `dist/创建桌面快捷方式.cmd` 重新生成。
+
+## 自己构建
+
+```powershell
+pwsh -File .\build.ps1
+```
+
+产物写到同级目录 `../天气应用/`：`WeatherApp.exe` + `app/` 资源 + 3 个 dll。
+
+依赖 Windows 自带的 .NET Framework 4.x 编译器 `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`，以及 `desktop/lib` 内的 WebView2 SDK，无需安装 .NET SDK。
+
+> 脚本里带中文路径，务必用 **PowerShell 7（pwsh）** 执行；Windows PowerShell 5.1 按 ANSI 读取无 BOM 脚本会把中文路径读成乱码。
+
+## 目录结构
+
+```
+src/
+  index.html          前端入口（<script type="module" src="./assets/boot.js">）
+  assets/app.js       全部界面与数据逻辑，导出 mount(root)
+  assets/boot.js      桌面端引导：调用 mount(#app)
+  assets/style.css    样式与 11 套主题变量
+  assets/icon.png     应用图标（512×512）
+desktop/
+  Host.cs             WinForms + WebView2 宿主（虚拟域名映射、无边框缩放、窗口命令、中国天气网桥接、崩溃日志）
+  app.manifest        PerMonitorV2 高 DPI 声明
+  icon.ico            可执行文件图标（16~256 多尺寸）
+  lib/                WebView2 SDK 引用（Core / WinForms / WebView2Loader）
+build/
+  serve.js            本地静态服务器，带 /cn-api 代理，便于只调前端
+build.ps1             一键构建：拷贝资源 → 编译 exe → 输出到 ../天气应用
+dist/                 已构建的绿色版
+```
+
+## 只调前端
+
+前端不依赖任何打包器，任意静态服务器直接打开 `src/` 即可：
+
+```powershell
+node build\serve.js src 4174     # 然后访问 http://127.0.0.1:4174/index.html
+```
+
+URL 参数：`?noanim=1` 关闭动画（截图用）、`?ui=search|theme` 直接展开对应面板、`?debug=1` 把溢出元素写进标题。
+
+## 数据接口
+
+- 中国天气网（国内城市）：`http://t.weather.itboy.net/api/weather/city/<code>`，由宿主 `CnBridge` 通过 `AddHostObjectToScript` 暴露给页面，页面侧走 `fetchCN` 取数；城市编码如赣州大余县 `101240705`。
+- Open-Meteo（免密钥）：
+  - `api.open-meteo.com/v1/forecast` 实时 / 逐小时 / 逐日
+  - `air-quality-api.open-meteo.com/v1/air-quality` AQI、PM2.5、PM10
+  - `geocoding-api.open-meteo.com/v1/search` 城市搜索（`language=zh`）
+
+## 版本记录
+
+- **v1.0.3**：无边框窗口（自绘窗口按钮、可拖动/双击最大化/边缘缩放）；主体改左右两栏；逐日显示 10 天；默认常驻 大余县 / 赣州市 / 南康区 / 崇义县；新应用图标。
+- **v1.0.2**：单列纵向流布局，字号整体放大，卡片间距修正。
+- **v1.0.1**：中国天气网接口失败自动回落 Open-Meteo。
+- **v1.0.0**：首个可运行版本。
+
+## 说明
+
+- 天气数据来自第三方公开接口，仅供个人参考，不保证实时性与准确性。
+- 本项目仅包含本地桌面版；此前的云端（Tiana）版本已删除，`src/assets/app.js` 的 `mount(root)` 出口可以直接作为任意 Web 应用入口模块复用。

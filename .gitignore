@@ -1,0 +1,8 @@
+# 构建/设计中间产物
+build/icon_raw.png
+dist/*.log
+*.tmp
+*.bak
+Thumbs.db
+dist/预览.png
+
