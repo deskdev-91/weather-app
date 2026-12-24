@@ -198,6 +198,15 @@ if ($existing) {
 }
 
 $up = "https://uploads.github.com/repos/$ghRepo/releases/$relId/assets?name=$([uri]::EscapeDataString((Split-Path $zipPath -Leaf)))"
+if ($existing) {
+  try { $oldAssets = Invoke-RestMethod -Uri "$relApi/$relId/assets" -Headers $hdr -Method Get } catch { $oldAssets = @() }
+  foreach ($a in @($oldAssets)) {
+    if ($a -and $a.name -eq (Split-Path $zipPath -Leaf)) {
+      Invoke-RestMethod -Uri "$relApi/assets/$($a.id)" -Headers $hdr -Method Delete | Out-Null
+      Say "[INFO] 已移除同名旧资产：$($a.name)"
+    }
+  }
+}
 try {
   $asset = Invoke-RestMethod -Uri $up -Headers $hdr -Method Post -InFile $zipPath -ContentType 'application/zip'
 } catch { Die "上传安装包失败：$($_.Exception.Message)" }

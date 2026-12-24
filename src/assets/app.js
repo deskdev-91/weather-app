@@ -911,10 +911,10 @@ const fx = {
     g.addColorStop(0, 'rgba(255,255,255,' + (.97 * al).toFixed(3) + ')');
     g.addColorStop(.045, 'rgba(250,253,255,' + (.94 * al).toFixed(3) + ')');
     /* 积雪靠雪面这一层最实，越往下越透，卡片像被雪一点点吃掉，而不是糊上一层雾 */
-    g.addColorStop(.13, 'rgba(233,244,252,' + (.8 * al).toFixed(3) + ')');
-    g.addColorStop(.5, 'rgba(214,230,246,' + (.66 * al).toFixed(3) + ')');
-    g.addColorStop(.85, 'rgba(188,209,229,' + (.6 * al).toFixed(3) + ')');
-    g.addColorStop(1, 'rgba(170,193,216,' + (.62 * al).toFixed(3) + ')');
+    g.addColorStop(.13, 'rgba(230,241,251,' + (.82 * al).toFixed(3) + ')');
+    g.addColorStop(.5, 'rgba(203,222,242,' + (.72 * al).toFixed(3) + ')');
+    g.addColorStop(.85, 'rgba(177,200,223,' + (.7 * al).toFixed(3) + ')');
+    g.addColorStop(1, 'rgba(159,184,209,' + (.72 * al).toFixed(3) + ')');
     ctx.fillStyle = g;
     ctx.fill();
 
@@ -932,11 +932,11 @@ const fx = {
       ctx.fillStyle = dg;
       ctx.beginPath(); ctx.ellipse(bx, by, bw * .5, bh * .5, 0, 0, 6.284); ctx.fill();
       /* 迎光面：阴影上方偏白，雪垄才有起伏感 */
-      const hg = ctx.createRadialGradient(bx - bw * .1, by - bh * .55, 0, bx - bw * .1, by - bh * .55, bw * .3);
-      hg.addColorStop(0, 'rgba(255,255,255,' + (.42 * al).toFixed(3) + ')');
+      const hg = ctx.createRadialGradient(bx - bw * .1, by - bh * .55, 0, bx - bw * .1, by - bh * .55, bw * .24);
+      hg.addColorStop(0, 'rgba(255,255,255,' + (.3 * al).toFixed(3) + ')');
       hg.addColorStop(1, 'rgba(255,255,255,0)');
       ctx.fillStyle = hg;
-      ctx.beginPath(); ctx.ellipse(bx - bw * .1, by - bh * .55, bw * .3, bh * .26, 0, 0, 6.284); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(bx - bw * .1, by - bh * .55, bw * .24, bh * .22, 0, 0, 6.284); ctx.fill();
     }
     /* 风压出的浅雪纹：横向几道长条，越深越淡 */
     ctx.lineWidth = 9;
