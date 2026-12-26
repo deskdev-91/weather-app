@@ -502,6 +502,52 @@ async function fetchAir(city) {
   try { return await httpJSON('https://air-quality-api.open-meteo.com/v1/air-quality?' + aq.toString()); } catch (e) { return null; }
 }
 
+/* 补充包：主源不是 Open-Meteo 时，用它补齐未来 2 小时降水 / 日照·白昼 / 体感极值 / 阵风 / 降水小时数 */
+async function fetchExtras(city) {
+  if (city.lat == null || city.lon == null) return null;
+  const tu = state.unit === 'f' ? 'fahrenheit' : 'celsius';
+  const p = new URLSearchParams({
+    latitude: String(city.lat), longitude: String(city.lon),
+    minutely_15: 'precipitation,precipitation_probability',
+    daily: 'apparent_temperature_max,apparent_temperature_min,wind_gusts_10m_max,precipitation_hours,sunshine_duration,daylight_duration,precipitation_sum,precipitation_probability_max',
+    timezone: 'auto', forecast_days: '15', forecast_minutely_15: '8',
+    wind_speed_unit: 'kmh', temperature_unit: tu,
+  });
+  try { return await httpJSON('https://api.open-meteo.com/v1/forecast?' + p.toString()); } catch (e) { return null; }
+}
+
+const EXTRA_DAILY = ['apparent_temperature_max', 'apparent_temperature_min', 'wind_gusts_10m_max',
+  'precipitation_hours', 'sunshine_duration', 'daylight_duration', 'precipitation_sum', 'precipitation_probability_max'];
+
+async function withExtras(out, city) {
+  if (!out || !out.weather) return out;
+  const w = out.weather;
+  const d = w.daily;
+  const needMinute = !w.minutely_15 || !w.minutely_15.precipitation;
+  const needDaily = !!d && d.time && d.sunshine_duration == null;
+  const needAir = !out.air || !out.air.current || out.air.current.ozone == null;
+  if (!needMinute && !needDaily && !needAir) return out;
+  const [ex, air] = await Promise.all([
+    needMinute || needDaily ? fetchExtras(city) : Promise.resolve(null),
+    needAir ? fetchAir(city) : Promise.resolve(null),
+  ]);
+  if (air && air.current) out.air = air;
+  if (ex) {
+    if (needMinute && ex.minutely_15) w.minutely_15 = ex.minutely_15;
+    if (needDaily && ex.daily && Array.isArray(ex.daily.time)) {
+      const idx = {};
+      ex.daily.time.forEach((t, i) => { idx[t] = i; });
+      EXTRA_DAILY.forEach((k) => {
+        if (d[k] != null && d[k].some((v) => v != null)) return;
+        if (!Array.isArray(ex.daily[k])) return;
+        d[k] = d.time.map((t) => (idx[t] == null ? null : ex.daily[k][idx[t]]));
+      });
+      out.extras = true;
+    }
+  }
+  return out;
+}
+
 /* 备选主源：挪威气象局 MET Norway（官方接口，免注册） */
 const METNO_SYM = {
   clearsky: 0, fair: 1, partlycloudy: 2, cloudy: 3, fog: 45,
@@ -661,11 +707,11 @@ async function fetchAll(city) {
   if (!city) throw new Error('没有选中的城市');
   const want = state.source || 'auto';
 
-  if (want === 'cn') return await fetchCN(city.code);
+  if (want === 'cn') return await withExtras(await fetchCN(city.code), city);
   if (want === 'open-meteo') return await fetchOpenMeteo(city);
   if (want === 'metno') {
     try {
-      return await fetchMetNo(city);
+      return await withExtras(await fetchMetNo(city), city);
     } catch (e) {
       if (!city.lat || !city.lon) throw e;
       const out = await fetchOpenMeteo(city);
@@ -677,7 +723,7 @@ async function fetchAll(city) {
   // 自动：国内城市优先中国天气网，失败或境外城市走 Open-Meteo
   if (city.code) {
     try {
-      return await fetchCN(city.code);
+      return await withExtras(await fetchCN(city.code), city);
     } catch (e) {
       if (!city.lat || !city.lon) throw e;
     }
@@ -686,7 +732,7 @@ async function fetchAll(city) {
     return await fetchOpenMeteo(city);
   } catch (e) {
     if (!city.code) throw e;
-    const out = await fetchCN(city.code);
+    const out = await withExtras(await fetchCN(city.code), city);
     out.fellBack = 'Open-Meteo 不可用，已回落中国天气网';
     return out;
   }
@@ -1747,7 +1793,7 @@ function rainSoonCard(minutely) {
 
   return `<section class="card rainsoon">
     <div class="card-h"><span class="card-t">未来 2 小时降水</span><span class="card-n">15 分钟一档</span></div>
-    <div class="rbars">${bars}</div>
+    <div class="rbars">${bars}${rainy ? '' : '<span class="rvoid">这两小时没有雨</span>'}</div>
     <div class="rnote">${note}</div>
   </section>`;
 }
@@ -1937,12 +1983,12 @@ function render() {
     ? [
       metric('hum', '相对湿度', MK.hum, cur.relative_humidity_2m == null ? dash : Math.round(cur.relative_humidity_2m) + '%', '',
         cur.relative_humidity_2m == null ? '' : cur.relative_humidity_2m > 80 ? '较潮湿' : cur.relative_humidity_2m < 35 ? '较干燥' : '湿度适中'),
-      metric('wind', '风力', MK.wind, cn.windLevel || dash, '', cn.windDir || '中国天气网风况'),
+      metric('wind', '风力', MK.wind, cn.windLevel || dash, '', (cn.windDir || '中国天气网风况') + (gustMax == null ? '' : ' · 最大阵风 ' + r0(gustMax))),
       metric('aqi', '空气质量', MK.press, cn.quality || dash, '', daily.aqi[0] == null ? '' : 'AQI ' + Math.round(daily.aqi[0])),
       metric('pm25', 'PM2.5', MK.vis, air && air.current && air.current.pm2_5 != null ? Math.round(air.current.pm2_5) : dash, 'μg/m³', '细颗粒物'),
       metric('pm10', 'PM10', MK.vis, air && air.current && air.current.pm10 != null ? Math.round(air.current.pm10) : dash, 'μg/m³', '可吸入颗粒物'),
       metric('rise', '日出', MK.uv, fmtClock(daily.sunrise[0]), '', '日落 ' + fmtClock(daily.sunset[0])),
-      metric('high', '今日高温', MK.feel, Math.round(daily.temperature_2m_max[0]) + '°', '', '最低 ' + Math.round(daily.temperature_2m_min[0]) + '°'),
+      metric('high', '今日高温', MK.feel, Math.round(daily.temperature_2m_max[0]) + '°', '', '最低 ' + Math.round(daily.temperature_2m_min[0]) + '°' + (feelMax == null || feelMin == null ? '' : ' · 体感 ' + Math.round(feelMin) + '° ~ ' + Math.round(feelMax) + '°')),
       metric('obs', '实况时间', MK.press, cn.updateTime || dash, '', '中国天气网 ' + (cn.city || '')),
     ].join('')
     : [
@@ -2482,7 +2528,7 @@ export async function mount(root) {
   if (root.dataset.mounted === '1') return;
   root.dataset.mounted = '1';
 
-  const cssHref = new URL('./style.css', import.meta.url).href + '?v=46';
+  const cssHref = new URL('./style.css', import.meta.url).href + '?v=48';
   if (!document.querySelector('link[data-weather-css]')) {
     const link = document.createElement('link');
     link.rel = 'stylesheet';
