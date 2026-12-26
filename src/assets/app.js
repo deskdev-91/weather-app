@@ -2107,6 +2107,7 @@ function render() {
   renderFooter();
 }
 
+const APP_VER = '2.0';
 function renderFooter() {
   const f = $('#footer');
   if (!f) return;
@@ -2122,7 +2123,7 @@ function renderFooter() {
   }
   const t = state.updatedAt ? new Date(state.updatedAt) : null;
   const clock = t ? String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0') : '--:--';
-  f.innerHTML = `<span>更新于 ${clock} · 每 10 分钟自动刷新</span><span>${src}</span>`;
+  f.innerHTML = `<span>更新于 ${clock} · 每 10 分钟自动刷新</span><span>${src} · v${APP_VER}</span>`;
 }
 
 /* ------------------------------------------------------------------ */

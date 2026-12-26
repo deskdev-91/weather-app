@@ -29,7 +29,7 @@ Push-Location (Join-Path $src 'desktop')
   /out:"$appDir\WeatherApp.exe" /win32manifest:"app.manifest" /win32icon:"icon.ico" `
   /r:"lib\Microsoft.Web.WebView2.Core.dll" /r:"lib\Microsoft.Web.WebView2.WinForms.dll" `
   /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
-  /r:System.Net.Http.dll Host.cs
+  /r:System.Net.Http.dll Host.cs AssemblyInfo.cs
 $code = $LASTEXITCODE
 Pop-Location
 if ($code -ne 0) { throw "编译失败，退出码 $code" }
