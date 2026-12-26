@@ -622,3 +622,38 @@ body {
 .drainctl.on .dot { background: #62e0ae; box-shadow: 0 0 9px rgba(98, 224, 174, .85); }
 .drainctl .lab { opacity: .9; }
 .drainctl .st { font-weight: 600; opacity: .95; }
+/* ---------------- 点击动画：按下下沉 + 水波扩散 ---------------- */
+.tap-press { animation: tapPress .3s cubic-bezier(.3,.8,.3,1); }
+@keyframes tapPress {
+  0% { transform: scale(1); }
+  45% { transform: scale(.935); }
+  100% { transform: scale(1); }
+}
+.tap-rip {
+  position: absolute;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255,255,255,.85) 0%, rgba(255,255,255,.5) 52%, rgba(255,255,255,0) 78%);
+  transform: translate(-50%, -50%) scale(0);
+  opacity: .3;
+  pointer-events: none;
+  z-index: 0;
+  mix-blend-mode: screen;
+  animation: tapRip .6s cubic-bezier(.2,.7,.3,1) forwards;
+}
+@keyframes tapRip {
+  0% { transform: translate(-50%, -50%) scale(.05); opacity: .34; }
+  45% { opacity: .22; }
+  100% { transform: translate(-50%, -50%) scale(1); opacity: 0; }
+}
+/* 水波只在容器内扩散，不溢出圆角 */
+[data-tap-host] { overflow: hidden; }
+@media (prefers-reduced-motion: reduce) {
+  .tap-press, .tap-rip { animation: none !important; }
+}
+/* 卡片面积大，按下只轻轻一压 */
+.card.tap-press { animation-name: tapPressSoft; }
+@keyframes tapPressSoft {
+  0% { transform: scale(1); }
+  45% { transform: scale(.985); }
+  100% { transform: scale(1); }
+}

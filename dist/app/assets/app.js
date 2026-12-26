@@ -2322,12 +2322,70 @@ function shell(root) {
   refreshTimer = setInterval(() => refresh(true), REFRESH_MS);
 }
 
+/* ------------------------------------------------------------------ */
+/* 点击动画：按下轻微下沉 + 以按下点为圆心扩一圈水波                      */
+/* ------------------------------------------------------------------ */
+function installTapFX() {
+  if (installTapFX.done) return;
+  installTapFX.done = true;
+  if (new URLSearchParams(location.search).get('noanim') === '1') return;
+  const ANY = '.btn, button, .chip, .wb, .hitem, .drow, .m, .sw, .drainctl, .card, .srcrow, .poprow';
+  const PRESS = '.btn, button, .chip, .wb, .hitem, .drow, .m, .sw, .drainctl, .card, .srcrow, .poprow';
+  let pressed = null;
+  const clear = () => {
+    if (!pressed) return;
+    pressed.classList.remove('tap-press');
+    pressed = null;
+  };
+  const host = (el) => {
+    if (!el.dataset.tapHost) {
+      if (getComputedStyle(el).position === 'static') el.style.position = 'relative';
+      el.dataset.tapHost = '1';
+    }
+  };
+  document.addEventListener('pointerdown', (e) => {
+    if (e.button != null && e.button !== 0) return;
+    const el = e.target.closest && e.target.closest(ANY);
+    if (!el || el.disabled) return;
+    clear();
+    if (el.matches(PRESS)) {
+      el.classList.remove('tap-press');
+      void el.offsetWidth;                     /* 连点也要重新播一次 */
+      el.classList.add('tap-press');
+      pressed = el;
+    }
+    /* 水波：圆从按下的位置扩散出去 */
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    host(el);
+    const size = Math.min(Math.max(r.width, r.height) * 2.2, 170);
+    const rip = document.createElement('span');
+    rip.className = 'tap-rip';
+    rip.style.width = rip.style.height = size.toFixed(0) + 'px';
+    rip.style.left = (e.clientX - r.left).toFixed(1) + 'px';
+    rip.style.top = (e.clientY - r.top).toFixed(1) + 'px';
+    el.appendChild(rip);
+    setTimeout(() => { if (rip.parentNode) rip.parentNode.removeChild(rip); }, 640);
+  }, { passive: true });
+  ['pointerup', 'pointercancel'].forEach(k => document.addEventListener(k, clear, true));
+  window.addEventListener('blur', clear);
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const el = e.target.closest && e.target.closest(PRESS);
+    if (!el) return;
+    el.classList.remove('tap-press');
+    void el.offsetWidth;
+    el.classList.add('tap-press');
+    setTimeout(() => el.classList.remove('tap-press'), 300);
+  }, true);
+}
+
 export async function mount(root) {
   if (!root) root = document.getElementById('app');
   if (root.dataset.mounted === '1') return;
   root.dataset.mounted = '1';
 
-  const cssHref = new URL('./style.css', import.meta.url).href + '?v=44';
+  const cssHref = new URL('./style.css', import.meta.url).href + '?v=45';
   if (!document.querySelector('link[data-weather-css]')) {
     const link = document.createElement('link');
     link.rel = 'stylesheet';
@@ -2353,6 +2411,7 @@ export async function mount(root) {
   }
 
   shell(root);
+  installTapFX();
   await refresh(true);
 
   if (location.search.indexOf('ui=') >= 0) {
