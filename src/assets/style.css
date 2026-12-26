@@ -657,3 +657,31 @@ body {
   45% { transform: scale(.985); }
   100% { transform: scale(1); }
 }
+
+/* ---------- 新增免费数据：未来 2 小时降水 / 日照与月相 / 气态污染物 ---------- */
+.rainsoon { padding: 20px 30px 18px; }
+.rainsoon .card-h { margin-bottom: 10px; }
+.rainsoon .rbars { display: flex; align-items: stretch; gap: 8px; height: 74px; }
+.rainsoon .rb { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.rainsoon .bt {
+  flex: 1 1 auto;
+  position: relative;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, .035);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .028);
+  overflow: hidden;
+}
+.rainsoon .bt.dry { background: transparent; border-radius: 0; box-shadow: inset 0 -1px 0 rgba(255, 255, 255, .16); }
+.rainsoon .bt.dry i { display: none; }
+.rainsoon .bt i {
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  border-radius: 6px 6px 3px 3px;
+  background: linear-gradient(180deg, rgba(132, 216, 255, .95), rgba(86, 146, 246, .55));
+  box-shadow: 0 0 10px rgba(120, 200, 255, .35);
+  transition: height .35s ease;
+}
+.rainsoon .rb span { font-size: 11.5px; color: var(--fg2); text-align: center; height: 14px; line-height: 14px; font-variant-numeric: tabular-nums; }
+.rainsoon .rnote { font-size: 13.5px; color: var(--fg2); margin-top: 10px; }
+.daylen.sub2 { font-size: 12.5px; opacity: .82; margin-top: 4px; }
+.aqi-info .sub.poll { opacity: .9; letter-spacing: .01em; }

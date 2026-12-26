@@ -483,8 +483,9 @@ async function fetchOpenMeteo(city) {
     latitude: String(city.lat), longitude: String(city.lon),
     current: 'temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,cloud_cover,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m',
     hourly: 'temperature_2m,weather_code,precipitation_probability,precipitation,visibility,dew_point_2m,is_day',
-    daily: 'weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_sum,precipitation_probability_max,wind_speed_10m_max',
-    timezone: 'auto', forecast_days: '10', wind_speed_unit: 'kmh', temperature_unit: tu,
+    minutely_15: 'precipitation,precipitation_probability',
+    daily: 'weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,apparent_temperature_max,apparent_temperature_min,wind_gusts_10m_max,precipitation_hours,sunshine_duration,daylight_duration',
+    timezone: 'auto', forecast_days: '10', forecast_minutely_15: '8', wind_speed_unit: 'kmh', temperature_unit: tu,
   });
   const w = await httpJSON('https://api.open-meteo.com/v1/forecast?' + p.toString());
   const air = await fetchAir(city);
@@ -496,7 +497,7 @@ async function fetchAir(city) {
   if (city.lat == null || city.lon == null) return null;
   const aq = new URLSearchParams({
     latitude: String(city.lat), longitude: String(city.lon),
-    current: 'european_aqi,us_aqi,pm2_5,pm10', timezone: 'auto',
+    current: 'european_aqi,us_aqi,pm2_5,pm10,nitrogen_dioxide,ozone,sulphur_dioxide,carbon_monoxide', timezone: 'auto',
   });
   try { return await httpJSON('https://air-quality-api.open-meteo.com/v1/air-quality?' + aq.toString()); } catch (e) { return null; }
 }
@@ -1688,6 +1689,69 @@ function metric(k, label, svg, value, unit, sub) {
   </div>`;
 }
 
+/* 分钟数 → “x 小时 y 分” */
+function hm(min) {
+  const m = Math.round(Number(min) || 0);
+  const h = Math.floor(m / 60), r = m % 60;
+  return h ? (h + ' 小时' + (r ? ' ' + r + ' 分' : '')) : (r + ' 分');
+}
+
+/* 月相：本地按朔望周期算，不额外请求接口 */
+function moonPhase(iso) {
+  const ymd = String(iso || '').slice(0, 10);
+  const t = Date.parse(ymd + 'T12:00:00Z');
+  if (isNaN(t)) return null;
+  const days = (t - Date.UTC(2000, 0, 6, 18, 14)) / 864e5;   // 2000-01-06 18:14 UTC 是新月
+  const cycle = 29.530588853;
+  const f = (((days % cycle) + cycle) % cycle) / cycle;
+  const illum = Math.round((1 - Math.cos(2 * Math.PI * f)) / 2 * 100);
+  const names = ['新月', '娥眉月', '上弦月', '盈凸月', '满月', '亏凸月', '下弦月', '残月'];
+  return { name: names[Math.round(f * 8) % 8], illum, f };
+}
+
+/* 未来 2 小时降水（Open-Meteo 15 分钟粒度；无该数据的地区自动不显示） */
+function rainSoonCard(minutely) {
+  const t = minutely && minutely.time;
+  const pr = minutely && minutely.precipitation;
+  const pb = minutely && minutely.precipitation_probability;
+  if (!Array.isArray(t) || !t.length) return '';
+  const n = Math.min(8, t.length);
+  const vals = [];
+  const probs = [];
+  for (let i = 0; i < n; i++) {
+    const v = pr && pr[i] != null ? Number(pr[i]) : 0;
+    const q = pb && pb[i] != null ? Number(pb[i]) : null;
+    vals.push(isFinite(v) ? v : 0);
+    probs.push(q);
+  }
+  const hasAny = pr ? pr.slice(0, n).some(v => v != null) : false;
+  const hasProb = probs.some(v => v != null);
+  if (!hasAny && !hasProb) return '';
+  const maxV = Math.max(0.5, ...vals);
+  const total = vals.reduce((a, b) => a + b, 0);
+  const maxP = hasProb ? Math.max(...probs.map(v => v == null ? 0 : v)) : null;
+  const rainy = total > 0.02 || (maxP != null && maxP >= 30);
+
+  let bars = '';
+  for (let i = 0; i < n; i++) {
+    const hPct = Math.round(clamp(vals[i] / maxV, 0, 1) * 100);
+    const label = i === 0 ? '现在' : (i % 2 === 0 ? '+' + (i * 15) + '′' : '');
+    const tt = t[i] ? String(t[i]).slice(11, 16) : '';
+    bars += `<div class="rb" title="${tt} · ${vals[i].toFixed(1)} mm${probs[i] == null ? '' : ' · 概率 ' + Math.round(probs[i]) + '%'}">
+      <div class="bt${rainy ? '' : ' dry'}"><i style="height:${Math.max(4, hPct)}%"></i></div><span>${label}</span>
+    </div>`;
+  }
+  const note = `${rainy ? '这两小时可能有降水' : '这两小时基本无降水'}`
+    + (maxP != null ? ` · 最高概率 ${Math.round(maxP)}%` : '')
+    + (total > 0.02 ? ` · 累计 ${total.toFixed(1)} mm` : '');
+
+  return `<section class="card rainsoon">
+    <div class="card-h"><span class="card-t">未来 2 小时降水</span><span class="card-n">15 分钟一档</span></div>
+    <div class="rbars">${bars}</div>
+    <div class="rnote">${note}</div>
+  </section>`;
+}
+
 function sunCard(daily, nowIso) {
   const rise = daily.sunrise[0], set = daily.sunset[0];
   const has = !!(rise && set) && !isNaN(Date.parse(rise)) && !isNaN(Date.parse(set));
@@ -1698,6 +1762,14 @@ function sunCard(daily, nowIso) {
   const cy = 88 + 56 * Math.sin(theta);
   const lenMin = has ? Math.round((t1 - t0) / 60000) : 0;
   const lenTxt = has ? (Math.floor(lenMin / 60) + ' 小时 ' + (lenMin % 60) + ' 分') : '—';
+  const dayMin = daily.daylight_duration && daily.daylight_duration[0] != null ? daily.daylight_duration[0] / 60 : null;
+  const sunMin = daily.sunshine_duration && daily.sunshine_duration[0] != null ? daily.sunshine_duration[0] / 60 : null;
+  const mp = moonPhase(daily.time && daily.time[0]);
+  const extra = [
+    sunMin != null ? '日照 ' + hm(sunMin) : '',
+    dayMin != null && sunMin != null ? '占白昼 ' + Math.round(clamp(sunMin / Math.max(1, dayMin), 0, 1) * 100) + '%' : '',
+    mp ? mp.name + ' ' + mp.illum + '%' : '',
+  ].filter(Boolean).join(' · ');
   return `<section class="card sun">
     <div class="card-h"><span class="card-t">日出日落</span><span class="card-n">${!has ? '暂无' : prog >= 1 ? '已日落' : prog <= 0 ? '未日出' : '白昼中'}</span></div>
     <div class="sunwrap">
@@ -1714,6 +1786,7 @@ function sunCard(daily, nowIso) {
       <div class="r"><span class="l">日落</span><span class="v">${has ? fmtClock(set) : '—'}</span></div>
     </div>
     <div class="daylen">白昼 ${lenTxt}</div>
+    ${extra ? `<div class="daylen sub2">${extra}</div>` : ''}
   </section>`;
 }
 
@@ -1789,6 +1862,17 @@ function render() {
   const city = state.cities[state.active];
   const nowIso = cur.time;
   const today = nowIso.slice(0, 10);
+  // 调试：?mini=0,.4,.9… 伪造未来 2 小时降水，便于预览有雨/无雨两种样式
+  const qmini = new URLSearchParams(location.search).get('mini');
+  if (qmini) {
+    const vs = qmini.split(',').map(v => Math.max(0, Number(v) || 0));
+    const t0 = Date.parse(nowIso);
+    w.minutely_15 = {
+      time: vs.map((_, i) => new Date(t0 + i * 900e3).toISOString().slice(0, 16)),
+      precipitation: vs,
+      precipitation_probability: vs.map(v => Math.min(100, Math.round(v > 0 ? 45 + v * 90 : 5))),
+    };
+  }
   const isDay = cur.is_day === 1;
   const wx = WX[cur.weather_code] || ['未知', 'cloud'];
   const unitS = state.unit === 'f' ? '°F' : '°C';
@@ -1844,6 +1928,10 @@ function render() {
   // 指标
   const visM = hasHourly && hourly.visibility ? hourly.visibility[hi] : null;
   const dew = hasHourly && hourly.dew_point_2m ? hourly.dew_point_2m[hi] : null;
+  const feelMax = daily.apparent_temperature_max ? daily.apparent_temperature_max[0] : null;
+  const feelMin = daily.apparent_temperature_min ? daily.apparent_temperature_min[0] : null;
+  const gustMax = daily.wind_gusts_10m_max ? daily.wind_gusts_10m_max[0] : null;
+  const pHours = daily.precipitation_hours ? daily.precipitation_hours[0] : null;
   const dash = '—';
   const details = cn
     ? [
@@ -1858,14 +1946,14 @@ function render() {
       metric('obs', '实况时间', MK.press, cn.updateTime || dash, '', '中国天气网 ' + (cn.city || '')),
     ].join('')
     : [
-      metric('feel', '体感温度', MK.feel, r0(cur.apparent_temperature) == null ? dash : r0(cur.apparent_temperature) + '°', '', `实际 ${r0(cur.temperature_2m) == null ? dash : r0(cur.temperature_2m) + '°'}`),
+      metric('feel', '体感温度', MK.feel, r0(cur.apparent_temperature) == null ? dash : r0(cur.apparent_temperature) + '°', '', `实际 ${r0(cur.temperature_2m) == null ? dash : r0(cur.temperature_2m) + '°'}${feelMax == null || feelMin == null ? '' : ' · 体感 ' + Math.round(feelMin) + '° ~ ' + Math.round(feelMax) + '°'}`),
       metric('hum', '相对湿度', MK.hum, r0(cur.relative_humidity_2m) == null ? dash : r0(cur.relative_humidity_2m) + '%', '', cur.relative_humidity_2m == null ? '' : cur.relative_humidity_2m > 80 ? '较潮湿' : cur.relative_humidity_2m < 35 ? '较干燥' : '湿度适中'),
-      metric('wind', '风速', MK.wind, r0(cur.wind_speed_10m) == null ? dash : r0(cur.wind_speed_10m), 'km/h', `${windName(cur.wind_direction_10m || 0)}${cur.wind_gusts_10m == null ? '' : ' · 阵风 ' + r0(cur.wind_gusts_10m)}`),
+      metric('wind', '风速', MK.wind, r0(cur.wind_speed_10m) == null ? dash : r0(cur.wind_speed_10m), 'km/h', `${windName(cur.wind_direction_10m || 0)}${cur.wind_gusts_10m == null ? '' : ' · 阵风 ' + r0(cur.wind_gusts_10m)}${gustMax == null ? '' : ' · 最大 ' + r0(gustMax)}`),
       metric('press', '气压', MK.press, r0(cur.pressure_msl) == null ? dash : r0(cur.pressure_msl), 'hPa', '海平面气压'),
       metric('vis', '能见度', MK.vis, visM == null ? dash : (visM / 1000).toFixed(visM >= 10000 ? 0 : 1), 'km', visM != null && visM < 2000 ? '能见度较低' : visM == null ? '该数据源不提供' : '视野良好'),
       metric('uv', '紫外线', MK.uv, daily.uv_index_max[0] == null ? dash : Math.round(daily.uv_index_max[0]), '', uvLevel(daily.uv_index_max[0])),
       metric('dew', '露点', MK.dew, dew == null ? dash : Math.round(dew) + '°', '', dew == null ? '该数据源不提供' : dew >= cur.temperature_2m - 1 ? '接近饱和' : '干燥'),
-      metric('rain', '今日降水', MK.rain, daily.precipitation_sum[0] == null ? dash : Number(daily.precipitation_sum[0]).toFixed(1), 'mm', `概率 ${daily.precipitation_probability_max[0] == null ? '—' : daily.precipitation_probability_max[0] + '%'}`),
+      metric('rain', '今日降水', MK.rain, daily.precipitation_sum[0] == null ? dash : Number(daily.precipitation_sum[0]).toFixed(1), 'mm', `概率 ${daily.precipitation_probability_max[0] == null ? '—' : daily.precipitation_probability_max[0] + '%'}${pHours == null ? '' : ' · 降水 ' + Number(pHours).toFixed(0) + ' 小时'}`),
     ].join('');
 
   // 空气
@@ -1873,6 +1961,13 @@ function render() {
   const aqiVal = aq && aq.us_aqi != null ? aq.us_aqi : (daily.aqi && daily.aqi[0] != null ? daily.aqi[0] : null);
   const pm25v = aq && aq.pm2_5 != null ? Math.round(aq.pm2_5) : (air && air.current ? '—' : '—');
   const pm10v = aq && aq.pm10 != null ? Math.round(aq.pm10) : '—';
+  const gas = (k) => (aq && aq[k] != null ? Math.round(aq[k]) : null);
+  const pollTxt = [
+    ['NO₂', gas('nitrogen_dioxide')],
+    ['O₃', gas('ozone')],
+    ['SO₂', gas('sulphur_dioxide')],
+    ['CO', gas('carbon_monoxide')],
+  ].filter(p => p[1] != null).map(p => `${p[0]} <b>${p[1]}</b>`).join(' · ');
   const ringPct = aqiVal == null ? 0 : clamp(aqiVal / 300, 0, 1);
   const circ = 2 * Math.PI * 34;
   const airCard = `<section class="card aqi" style="--aqi-c:${aqiColor(aqiVal)}">
@@ -1887,6 +1982,7 @@ function render() {
     <div class="aqi-info">
       <span class="lv">空气 ${aqiLevel(aqiVal)}</span>
       <span class="sub">PM2.5 <b>${pm25v}</b> · PM10 <b>${pm10v}</b> μg/m³</span>
+      ${pollTxt ? `<span class="sub poll">${pollTxt} μg/m³</span>` : ''}
       <span class="sub">${cn ? '中国天气网 · 逐日更新' : '美标 AQI · 数据每小时更新'}</span>
     </div>
   </section>`;
@@ -1932,6 +2028,7 @@ function render() {
   <div class="cols">
     <div class="split-lr">
       <div class="colL">
+        ${rainSoonCard(w.minutely_15)}
         ${hourCard}
         <section class="card daily">
           <div class="card-h"><span class="card-t">未来 ${dayCount} 天</span><span class="card-n">${weekMin.toFixed(0)}° ~ ${weekMax.toFixed(0)}°</span></div>
@@ -2385,7 +2482,7 @@ export async function mount(root) {
   if (root.dataset.mounted === '1') return;
   root.dataset.mounted = '1';
 
-  const cssHref = new URL('./style.css', import.meta.url).href + '?v=45';
+  const cssHref = new URL('./style.css', import.meta.url).href + '?v=46';
   if (!document.querySelector('link[data-weather-css]')) {
     const link = document.createElement('link');
     link.rel = 'stylesheet';
