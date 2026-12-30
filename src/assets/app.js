@@ -4,6 +4,9 @@
    数据来源：中国天气网（免注册，桌面宿主内置代理） / Open-Meteo（国际城市兜底）
    ===================================================================== */
 
+import { openColorPicker } from './color-picker.js?v=54';
+import { SELF_PALETTES } from './palettes.js?v=54';
+
 const STORE_KEY = 'weather.app.v1';
 const STORE_VER = 5;
 const REFRESH_MS = 10 * 60 * 1000;
@@ -84,6 +87,7 @@ const state = {
   active: 0,
   unit: 'c',
   theme: 'auto',
+  customAccent: '',
   source: 'auto',
   data: null,
   aqi: null,
@@ -130,6 +134,7 @@ function load() {
     if (s.active >= 0 && s.active < state.cities.length) state.active = s.active;
     if (s.unit === 'f' || s.unit === 'c') state.unit = s.unit;
     if (typeof s.theme === 'string') state.theme = s.theme;
+    if (typeof s.customAccent === 'string' && /^#[0-9a-f]{6}$/i.test(s.customAccent)) state.customAccent = s.customAccent;
     if (typeof s.source === 'string' && SOURCES.some(x => x.id === s.source)) state.source = s.source;
   } catch (e) { /* ignore */ }
 }
@@ -137,7 +142,7 @@ function save() {
   try {
     localStorage.setItem(STORE_KEY, JSON.stringify({
       v: STORE_VER, cities: state.cities, active: state.active, unit: state.unit,
-      theme: state.theme, source: state.source,
+      theme: state.theme, customAccent: state.customAccent, source: state.source,
     }));
   } catch (e) { /* ignore */ }
 }
@@ -1715,8 +1720,15 @@ function snowLevelOf(cur, cn) {
   return 2;
 }
 
+function applyCustomAccent() {
+  const root = document.documentElement;
+  if (state.customAccent) root.style.setProperty('--accent', state.customAccent);
+  else root.style.removeProperty('--accent');
+}
+
 function applyTheme(resolved, lv) {
   document.documentElement.dataset.theme = resolved;
+  applyCustomAccent();
   fx.set(resolved, lv, state.snowLv);
   const pop = $('#theme-pop');
   if (pop) {
@@ -2243,12 +2255,48 @@ function addCity(el) {
   refresh(true);
 }
 
+function currentResolvedTheme() {
+  const d = state.data;
+  const cur = d ? d.weather.current : null;
+  return state.theme === 'auto' && cur ? themeFor(cur.weather_code, cur.is_day === 1) : state.theme;
+}
+
+function openWeatherColorPicker() {
+  const initial = state.customAccent ||
+    getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#ffe08a';
+  openColorPicker({
+    color: initial,
+    alpha: 1,
+    theme: 'dark',
+    showAlpha: false,
+    title: '自定义强调色',
+    subtitle: '覆盖按钮、开关、进度和高亮颜色',
+    presets: SELF_PALETTES,
+    presetTitle: '自研色板 · 89 色',
+    onApply: ({ hex }) => {
+      state.customAccent = hex;
+      save();
+      applyTheme(currentResolvedTheme(), state.rainLv || 3);
+      renderThemePop();
+    },
+  });
+}
+
 function renderThemePop() {
   const pop = $('#theme-pop');
+  const accent = state.customAccent ||
+    getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#ffe08a';
   pop.innerHTML = '<div class="pt">配色主题</div><div class="swatches">' +
     THEMES.map(t => `<div class="sw ${t.id === state.theme ? 'on' : ''}" data-id="${t.id}" title="${t.name}">
       <i style="background:linear-gradient(140deg,${t.c1},${t.c2})"></i><span>${t.name}</span></div>`).join('') +
-    '</div><div style="height:4px"></div>';
+    '</div>' +
+    '<div class="custom-color-row">' +
+      `<button class="custom-color-btn" id="btn-custom-accent" type="button">
+        <i style="background:${accent}"></i>
+        <span><b>自定义强调色</b><small>${state.customAccent ? state.customAccent.toUpperCase() : '跟随主题，可单独覆盖'}</small></span>
+      </button>` +
+      (state.customAccent ? '<button class="custom-color-reset" id="btn-reset-accent" type="button" title="恢复主题色">↺</button>' : '') +
+    '</div>';
 }
 
 /* 数据源面板 */
@@ -2397,14 +2445,23 @@ function shell(root) {
   });
 
   $('#theme-pop').onclick = (e) => {
+    if (e.target.closest('#btn-reset-accent')) {
+      state.customAccent = '';
+      save();
+      applyTheme(currentResolvedTheme(), state.rainLv || 3);
+      renderThemePop();
+      return;
+    }
+    if (e.target.closest('#btn-custom-accent')) {
+      openWeatherColorPicker();
+      return;
+    }
     const sw = e.target.closest('.sw');
     if (!sw) return;
     state.theme = sw.dataset.id;
     save();
     renderThemePop();
-    const d = state.data;
-    const cur = d ? d.weather.current : null;
-    applyTheme(state.theme === 'auto' && cur ? themeFor(cur.weather_code, cur.is_day === 1) : state.theme, state.rainLv || 3);
+    applyTheme(currentResolvedTheme(), state.rainLv || 3);
     $('#theme-pop').classList.remove('on');
   };
 
@@ -2529,7 +2586,7 @@ export async function mount(root) {
   if (root.dataset.mounted === '1') return;
   root.dataset.mounted = '1';
 
-  const cssHref = new URL('./style.css', import.meta.url).href + '?v=48';
+  const cssHref = new URL('./style.css', import.meta.url).href + '?v=54';
   if (!document.querySelector('link[data-weather-css]')) {
     const link = document.createElement('link');
     link.rel = 'stylesheet';
@@ -2539,6 +2596,7 @@ export async function mount(root) {
   }
 
   load();
+  applyCustomAccent();
   if (!state.cities.length) state.cities = DEFAULT_CITIES.slice();
 
   // 调试/预览用：?src=metno 强制数据源，?ui=source 直接展开数据源面板

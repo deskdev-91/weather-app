@@ -16,6 +16,8 @@ Copy-Item "$src\src\index.html" (Join-Path $appDir 'app\index.html') -Force
 Copy-Item "$src\src\assets\app.js"   "$assets\app.js"   -Force
 Copy-Item "$src\src\assets\boot.js"  "$assets\boot.js"  -Force
 Copy-Item "$src\src\assets\style.css" "$assets\style.css" -Force
+Copy-Item "$src\src\assets\color-picker.js" "$assets\color-picker.js" -Force
+Copy-Item "$src\src\assets\palettes.js" "$assets\palettes.js" -Force
 Copy-Item "$src\src\assets\icon.png" "$assets\icon.png" -Force
 
 Copy-Item "$src\desktop\lib\Microsoft.Web.WebView2.Core.dll" $appDir -Force
